@@ -1299,6 +1299,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "darkroom"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "gtk",
+ "log",
+ "lucide-static-svg",
+ "luma-app-parley",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "opencr-core",
+ "raw-window-handle",
+ "xgpui",
+ "xgpui-color",
+ "xgpui-luma",
+ "xgpui-luma-color",
+ "xgpui-luma-look-radix",
+ "xgpui-platform",
+ "xgpui-shell",
+]
+
+[[package]]
 name = "dary_heap"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3297,34 +3320,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "luma-photolab"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "env_logger",
- "gtk",
- "image",
- "log",
- "lucide-static-svg",
- "luma-app-parley",
- "naga",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "pollster 0.4.0",
- "raw-window-handle",
- "rawler",
- "xgpui",
- "xgpui-color",
- "xgpui-gpu-interop",
- "xgpui-luma",
- "xgpui-luma-color",
- "xgpui-luma-look-radix",
- "xgpui-platform",
- "xgpui-shell",
-]
-
-[[package]]
 name = "lyon"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4141,6 +4136,55 @@ checksum = "8d8c8b8e725ad26404d6896eb2f064294a0a7b4f1d9120210d85544684c4ca95"
 dependencies = [
  "is-wsl",
  "libc",
+]
+
+[[package]]
+name = "opencr"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "gtk",
+ "image",
+ "log",
+ "lucide-static-svg",
+ "luma-app-parley",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "opencr-core",
+ "raw-window-handle",
+ "xgpui",
+ "xgpui-color",
+ "xgpui-gpu-interop",
+ "xgpui-luma",
+ "xgpui-luma-color",
+ "xgpui-luma-look-radix",
+ "xgpui-platform",
+ "xgpui-shell",
+]
+
+[[package]]
+name = "opencr-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "gtk",
+ "image",
+ "log",
+ "lucide-static-svg",
+ "naga",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "pollster 0.4.0",
+ "raw-window-handle",
+ "rawler",
+ "xgpui",
+ "xgpui-color",
+ "xgpui-gpu-interop",
+ "xgpui-luma",
+ "xgpui-luma-color",
+ "xgpui-luma-look-radix",
 ]
 
 [[package]]
