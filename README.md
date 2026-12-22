@@ -11,6 +11,10 @@ and process them on the GPU. Expect changes and rough edges.
 | `opencr` | Develop sidebar with a histogram, crop and geometry tools. Also renders to PNG without a window. |
 | `darkroom` | Alternative studio with three layout concepts: spatial, vector and graph. |
 
+![The darkroom app developing a photo of colorful umbrellas, with a histogram, tone and color controls on the right](docs/darkroom.webp)
+
+*The `darkroom` app.*
+
 ## Layout
 
 | Path | Contents |
@@ -19,6 +23,7 @@ and process them on the GPU. Expect changes and rough edges.
 | `crates/parley/` | Starts an app on the Parley text system. Copied from xgpui-luma. |
 | `apps/opencr/` | The `opencr` app. |
 | `apps/darkroom/` | The `darkroom` app. |
+| `docs/` | Screenshots. |
 
 ## Run
 
