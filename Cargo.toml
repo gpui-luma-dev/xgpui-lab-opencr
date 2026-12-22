@@ -2,7 +2,8 @@
 name = "luma-photolab"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT"
+repository = "https://github.com/gpui-luma-dev/xgpui-lab-opencr"
 publish = false
 
 [[bin]]
@@ -10,22 +11,24 @@ name = "photolab"
 path = "src/main.rs"
 
 [dependencies]
-luma-app-parley = { path = "../parley" }
-anyhow = { workspace = true }
+luma-app-parley = { path = "parley" }
+anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
-gpui = { workspace = true }
-gpui_platform = { workspace = true }
-image = { workspace = true, features = ["png"] }
+gpui = { package = "xgpui", version = "9.0.0" }
+gpui_platform = { package = "xgpui-platform", version = "8.0.0", features = ["font-kit"] }
+image = { version = "0.25", features = ["png"] }
 log = "0.4"
 pollster = "0.4"
 rawler = "0.8.0"
-xgpui-color = { workspace = true }
+xgpui-color = "0.5.1"
 xgpui-gpu-interop = { version = "0.9.0", features = ["wgpu"] }
-lucide-svg-static.workspace = true
-xgpui-luma.workspace = true
-xgpui-luma-color.workspace = true
-xgpui-luma-look-radix.workspace = true
+lucide-svg-static = { package = "lucide-static-svg", version = "1.45.0" }
+# The released SDK (1.1.0) is still on xgpui 6, so the SDK crates are pinned to a commit.
+# Keep the three revisions the same.
+xgpui-luma = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }
+xgpui-luma-color = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }
+xgpui-luma-look-radix = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }
 xgpui-shell = "0.9.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -38,8 +41,83 @@ gtk = { version = "0.18" }
 
 [dev-dependencies]
 naga = { version = "30.0.1", features = ["wgsl-in"] }
-gpui = { workspace = true, features = ["test-support"] }
-xgpui-luma = { workspace = true, features = ["test-support"] }
+gpui = { package = "xgpui", version = "9.0.0", features = ["test-support"] }
+xgpui-luma = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d", features = ["test-support"] }
+
+[workspace]
+members = ["parley"]
+resolver = "2"
+
+[workspace.lints.clippy]
+style = { level = "allow", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
 
 [lints]
 workspace = true
+
+[profile.dev]
+codegen-units = 16
+debug = "limited"
+split-debuginfo = "unpacked"
+
+[profile.dev.package.luma-photolab]
+opt-level = 1
+
+[profile.dev.package.xgpui-luma]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package.xgpui]
+opt-level = 3
+
+[profile.dev.package.xgpui-platform]
+opt-level = 3
+
+[profile.dev.package.xgpui-apple]
+opt-level = 3
+
+[profile.dev.package.xgpui-color]
+opt-level = 3
+
+[profile.dev.package.smol]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.usvg]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
+opt-level = 3
+
+[profile.dev.package.naga]
+opt-level = 3
+
+[profile.dev.package.lyon_tessellation]
+opt-level = 3
+
+[profile.dev.package.lyon_path]
+opt-level = 3
+
+[profile.dev.package.lyon_geom]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
