@@ -32,7 +32,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 raw-window-handle = { version = "0.6", features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = { version = "0.18" }
+gtk = { version = "0.19" }
 
 [dev-dependencies]
 naga = { version = "30.0.1", features = ["wgsl-in"] }
