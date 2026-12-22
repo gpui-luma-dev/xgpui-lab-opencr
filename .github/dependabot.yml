@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Git dependencies pinned to one commit; bump all three by hand.
+      - dependency-name: "xgpui-luma*"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

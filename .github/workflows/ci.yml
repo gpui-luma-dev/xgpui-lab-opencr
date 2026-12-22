@@ -4,9 +4,9 @@ name: CI
 # format, Clippy and tests on macOS. The GPU tests are marked ignored; run them
 # locally with `cargo test -- --ignored`.
 on:
+  # Every PR runs, including docs-only ones: the jobs are required checks, and a
+  # skipped required check blocks merging.
   pull_request:
-    paths-ignore:
-      - "**/*.md"
   push:
     branches: [main]
     paths-ignore:
