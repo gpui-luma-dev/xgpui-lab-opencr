@@ -1,7 +1,7 @@
 name: CI
 
 # Checks that every target compiles on each supported platform, then runs
-# format, Clippy and tests on macOS. The GPU tests are marked ignored; run them
+# format, Clippy and tests on macOS (that job is switched off below). The GPU tests are marked ignored; run them
 # locally with `cargo test -- --ignored`.
 on:
   # Every PR runs, including docs-only ones: the jobs are required checks, and a
@@ -63,6 +63,9 @@ jobs:
         run: cargo check --locked --workspace --all-targets --message-format=short
 
   test:
+    # Off for now: GitHub often has no macOS runner, and development is on macOS.
+    # Run `just fmt`, `just clippy` and `just test` locally. Delete this line to turn it back on.
+    if: ${{ false }}
     name: Format, Clippy and tests (macOS arm64)
     runs-on: macos-15
     timeout-minutes: 45

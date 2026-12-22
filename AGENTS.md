@@ -42,5 +42,5 @@ The Luma crates are git dependencies pinned to one commit in the root
 - Work on a branch and open a PR to `main`. Do not push to `main` directly.
 - Do not merge or close PRs without the user's explicit approval.
 - Delete a branch once its PR merges. Ask before deleting unmerged work.
-- CI's macOS job sometimes never gets a runner. When that happens, run its steps
-  on a Mac and say so in the PR.
+- CI's macOS job is switched off, so CI runs no tests. Run `just fmt`,
+  `just clippy` and `just test` on a Mac before merging.
