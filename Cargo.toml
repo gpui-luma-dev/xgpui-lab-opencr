@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/opencr-core", "crates/parley", "apps/opencr", "apps/darkroom"]
+members = ["crates/opencr-core", "apps/opencr", "apps/darkroom"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +11,6 @@ publish = false
 
 [workspace.dependencies]
 opencr-core = { path = "crates/opencr-core" }
-luma-app-parley = { path = "crates/parley" }
 # The released SDK (1.1.0) is still on xgpui 6, so the SDK crates are pinned to a commit.
 # Keep the three revisions the same.
 xgpui-luma = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }

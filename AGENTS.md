@@ -10,7 +10,6 @@ relevant source before changing it, and keep responses concise.
 | Path | Start here for |
 | --- | --- |
 | `crates/opencr-core/` | Raw decoding, color science, GPU pipeline, viewport and develop sliders. |
-| `crates/parley/` | Starts an app on the Parley text system. |
 | `apps/opencr/` | The develop window and `--render`. |
 | `apps/darkroom/` | The Darkroom studio. |
 

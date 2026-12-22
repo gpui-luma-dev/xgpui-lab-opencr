@@ -20,7 +20,6 @@ and process them on the GPU. Expect changes and rough edges.
 | Path | Contents |
 | --- | --- |
 | `crates/opencr-core/` | Raw decoding, color science, GPU pipeline, image viewport and develop sliders. |
-| `crates/parley/` | Starts an app on the Parley text system. Copied from xgpui-luma. |
 | `apps/opencr/` | The `opencr` app. |
 | `apps/darkroom/` | The `darkroom` app. |
 | `docs/` | Screenshots. |

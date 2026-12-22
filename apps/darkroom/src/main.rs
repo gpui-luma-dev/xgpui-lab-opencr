@@ -37,8 +37,7 @@ fn main() {
     };
     // The first `Look` built in a process pays a one-time setup cost; do it while the platform starts.
     std::thread::spawn(|| drop(theme::default_look()));
-    luma_app_parley::application().with_assets(Assets).run(move |cx| {
-        luma_app_parley::install(cx);
+    gpui_platform::application().with_assets(Assets).run(move |cx| {
         cx.on_action(quit);
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
