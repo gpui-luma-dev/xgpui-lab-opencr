@@ -35,7 +35,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 gtk = { version = "0.18" }
 
 [dev-dependencies]
-naga = { version = "30.0.1", features = ["wgsl-in"] }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 gpui = { workspace = true, features = ["test-support"] }
 xgpui-luma = { workspace = true, features = ["test-support"] }
 
