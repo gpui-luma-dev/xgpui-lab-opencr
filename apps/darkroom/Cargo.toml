@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 opencr-core.workspace = true
-luma-app-parley.workspace = true
 anyhow.workspace = true
 env_logger.workspace = true
 gpui.workspace = true
