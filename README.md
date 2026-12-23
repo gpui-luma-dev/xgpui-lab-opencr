@@ -22,6 +22,7 @@ and process them on the GPU. Expect changes and rough edges.
 | `crates/opencr-core/` | Raw decoding, color science, GPU pipeline, image viewport and develop sliders. |
 | `apps/opencr/` | The `opencr` app. |
 | `apps/darkroom/` | The `darkroom` app. |
+| `apps/bwlab/` | The `bwlab` workspace, the start of a black-and-white lab. |
 | `docs/` | Screenshots. |
 
 ## Run

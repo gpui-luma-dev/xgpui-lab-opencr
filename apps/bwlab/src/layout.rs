@@ -1,0 +1,395 @@
+//! Where everything goes. Plain data with no UI types, in pixels of the work area under the top bar.
+
+/// The height of a panel's header, all that shows of a collapsed one.
+pub const HEADER: f32 = 36.0;
+/// The space between panels, and between a panel and the edge.
+const GAP: f32 = 16.0;
+/// The columns kept for panels on each side. The photo stays between them, whatever the panels do.
+pub const LEFT_COLUMN: f32 = 292.0;
+pub const RIGHT_COLUMN: f32 = 340.0;
+/// The space between the pieces stacked under the photo.
+pub const EDGE: f32 = 12.0;
+/// The strip along the bottom that holds the presets button.
+pub const PRESETS_BAR: f32 = 44.0;
+/// The height of the open presets tray.
+pub const TRAY: f32 = 132.0;
+/// The height kept under the photo for the toolbar.
+const TOOLBAR_ROW: f32 = 44.0;
+/// The space kept around the photo when it has the work area to itself.
+pub const MARGIN: f32 = 50.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelId {
+    Masks,
+    Loupe,
+    Inspector,
+}
+
+impl PanelId {
+    pub const ALL: [Self; 3] = [Self::Masks, Self::Loupe, Self::Inspector];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Masks => "masks",
+            Self::Loupe => "loupe",
+            Self::Inspector => "inspector",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Masks => "Masks",
+            Self::Loupe => "Loupe & Zones",
+            Self::Inspector => "Inspector",
+        }
+    }
+
+    pub fn width(self) -> f32 {
+        match self {
+            Self::Masks | Self::Loupe => 260.0,
+            Self::Inspector => 308.0,
+        }
+    }
+
+    /// The height outside a dock. The inspector docked takes what its side has left.
+    fn height(self) -> f32 {
+        match self {
+            Self::Masks => 240.0,
+            Self::Loupe => 300.0,
+            Self::Inspector => 560.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Place {
+    /// Floating where the layout starts it.
+    #[default]
+    Home,
+    /// Floating where it was put, as tall as it was when picked up.
+    Float {
+        x: f32,
+        y: f32,
+        height: f32,
+    },
+    Docked(Side),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Panel {
+    pub place: Place,
+    pub pinned: bool,
+    pub collapsed: bool,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The photo's area. With `photo_only` it has the work area to itself, inside a margin; otherwise it
+/// sits between the panel columns, above the toolbar, the tray and the presets button.
+pub fn photo_rect([width, height]: [f32; 2], tray_open: bool, photo_only: bool) -> Rect {
+    let (x, y, right, bottom) = if photo_only {
+        (MARGIN, MARGIN, MARGIN, MARGIN)
+    } else {
+        let tray = if tray_open { TRAY + EDGE / 2.0 } else { 0.0 };
+        (LEFT_COLUMN, 0.0, RIGHT_COLUMN, PRESETS_BAR + tray + TOOLBAR_ROW + EDGE / 2.0)
+    };
+    Rect { x, y, width: (width - x - right).max(0.0), height: (height - y - bottom).max(0.0) }
+}
+
+/// Where the toolbar starts: centered just under the photo as it is fitted into `area`, whatever it
+/// has since been panned or zoomed to. With no photo, at the foot of the area.
+pub fn toolbar_home(area: Rect, image: Option<[u32; 2]>, toolbar_width: f32) -> [f32; 2] {
+    let bottom = image.map_or(area.height, |[width, height]| {
+        let zoom = (area.width / width as f32).min(area.height / height as f32);
+        (area.height + height as f32 * zoom) / 2.0
+    });
+    [area.x + (area.width - toolbar_width) / 2.0, area.y + bottom + EDGE / 2.0]
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    panels: [Panel; 3],
+    /// Back to front.
+    order: [PanelId; 3],
+    /// Where the toolbar was put; unset, it follows the photo.
+    toolbar: Option<[f32; 2]>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self { panels: Default::default(), order: PanelId::ALL, toolbar: None }
+    }
+}
+
+impl Layout {
+    pub fn panel(&self, id: PanelId) -> Panel {
+        self.panels[id as usize]
+    }
+
+    fn panel_mut(&mut self, id: PanelId) -> &mut Panel {
+        &mut self.panels[id as usize]
+    }
+
+    /// Move `id` unless it is pinned.
+    fn place(&mut self, id: PanelId, place: Place) {
+        if !self.panel(id).pinned {
+            self.panel_mut(id).place = place;
+        }
+    }
+
+    pub fn dock(&mut self, id: PanelId, side: Side) {
+        self.place(id, Place::Docked(side));
+    }
+
+    pub fn reset(&mut self, id: PanelId) {
+        self.place(id, Place::Home);
+    }
+
+    /// Lift `id` off where it is, just clear of it, so that the change shows.
+    pub fn float(&mut self, id: PanelId, area: [f32; 2]) {
+        if !matches!(self.panel(id).place, Place::Float { .. }) {
+            self.nudge(id, [24.0, 24.0], area);
+        }
+    }
+
+    /// Where `id` shows in an area of this size; `None` when it is closed.
+    pub fn rect(&self, id: PanelId, area: [f32; 2]) -> Option<Rect> {
+        self.arrange(area).into_iter().find(|(panel, _)| *panel == id).map(|(_, rect)| rect)
+    }
+
+    /// Move `id` by `delta` from where it shows now, keeping it inside the area.
+    pub fn nudge(&mut self, id: PanelId, delta: [f32; 2], area: [f32; 2]) {
+        let Some(rect) = self.rect(id, area) else {
+            return;
+        };
+        self.move_to(id, [rect.x + delta[0], rect.y + delta[1]], area);
+    }
+
+    /// Float `id` with its corner at `position`, or as near as the area allows.
+    pub fn move_to(&mut self, id: PanelId, position: [f32; 2], area: [f32; 2]) {
+        let [x, y] = clamp(id, position, area);
+        // Moving a panel doesn't resize it.
+        let height = match self.panel(id).place {
+            Place::Float { height, .. } => height,
+            Place::Home if !self.panel(id).collapsed => self.rect(id, area).map_or(id.height(), |rect| rect.height),
+            _ => id.height(),
+        };
+        self.place(id, Place::Float { x, y, height });
+        self.raise(id);
+    }
+
+    /// The toolbar's corner: where it was put, or `home`, kept inside the area either way.
+    pub fn toolbar(&self, home: [f32; 2], size: [f32; 2], area: [f32; 2]) -> [f32; 2] {
+        inside_area(self.toolbar.unwrap_or(home), size, area)
+    }
+
+    pub fn move_toolbar(&mut self, position: [f32; 2], size: [f32; 2], area: [f32; 2]) {
+        // Stored clamped, so dragging back from past an edge responds at once.
+        self.toolbar = Some(inside_area(position, size, area));
+    }
+
+    pub fn raise(&mut self, id: PanelId) {
+        if let Some(from) = self.order.iter().position(|&panel| panel == id) {
+            self.order[from..].rotate_left(1);
+        }
+    }
+
+    pub fn toggle_pinned(&mut self, id: PanelId) {
+        self.panel_mut(id).pinned ^= true;
+    }
+
+    pub fn all_pinned(&self) -> bool {
+        self.panels.iter().all(|panel| panel.pinned)
+    }
+
+    pub fn pin_all(&mut self, pinned: bool) {
+        for panel in &mut self.panels {
+            panel.pinned = pinned;
+        }
+    }
+
+    pub fn toggle_collapsed(&mut self, id: PanelId) {
+        self.panel_mut(id).collapsed ^= true;
+    }
+
+    pub fn set_hidden(&mut self, id: PanelId, hidden: bool) {
+        self.panel_mut(id).hidden = hidden;
+        if !hidden {
+            self.raise(id);
+        }
+    }
+
+    /// The visible panels' rectangles in an area of this size, back to front. Positions are clamped
+    /// here, so a shrinking window can't leave a panel out of reach.
+    pub fn arrange(&self, area: [f32; 2]) -> Vec<(PanelId, Rect)> {
+        let [width, height] = area;
+        let mut panels = Vec::new();
+        let mut docks = [0.0_f32; 2];
+
+        for (index, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+            let docked: Vec<PanelId> = PanelId::ALL
+                .into_iter()
+                .filter(|&id| !self.panel(id).hidden && self.panel(id).place == Place::Docked(side))
+                .collect();
+            let mut top = 0.0;
+            for (position, &id) in docked.iter().enumerate() {
+                // Leave each panel below at least its header.
+                let below = (docked.len() - position - 1) as f32 * HEADER;
+                let available = (height - top - below).max(HEADER);
+                let wanted = match id {
+                    _ if self.panel(id).collapsed => HEADER,
+                    PanelId::Inspector => available,
+                    _ => id.height(),
+                };
+                let x = if side == Side::Left { 0.0 } else { width - id.width() };
+                let rect = Rect { x, y: top, width: id.width(), height: wanted.min(available) };
+                top += rect.height;
+                docks[index] = docks[index].max(rect.width);
+                panels.push((id, rect));
+            }
+        }
+
+        // Panels at home step inside the docks, so they don't cover a docked one.
+        for id in self.order {
+            let panel = self.panel(id);
+            if panel.hidden || matches!(panel.place, Place::Docked(_)) {
+                continue;
+            }
+            let wanted = match panel.place {
+                Place::Float { x, y, .. } => [x, y],
+                _ => match id {
+                    PanelId::Masks => [docks[0] + GAP, GAP],
+                    PanelId::Loupe => [docks[0] + GAP, GAP + PanelId::Masks.height() + GAP],
+                    PanelId::Inspector => [width - docks[1] - id.width() - GAP, GAP],
+                },
+            };
+            let [x, y] = clamp(id, wanted, area);
+            let tall = if panel.collapsed {
+                HEADER
+            } else if let Place::Float { height, .. } = panel.place {
+                height
+            } else if id == PanelId::Inspector {
+                (height - y - GAP).max(HEADER)
+            } else {
+                id.height().min((height - y).max(HEADER))
+            };
+            panels.push((id, Rect { x, y, width: id.width(), height: tall }));
+        }
+
+        panels
+    }
+}
+
+/// Keep the whole width and at least the header of a panel inside the area.
+fn clamp(id: PanelId, position: [f32; 2], area: [f32; 2]) -> [f32; 2] {
+    inside_area(position, [id.width(), HEADER], area)
+}
+
+/// The nearest corner to `position` that keeps a box of this size inside the area.
+fn inside_area([x, y]: [f32; 2], [width, height]: [f32; 2], area: [f32; 2]) -> [f32; 2] {
+    [x.clamp(0.0, (area[0] - width).max(0.0)), y.clamp(0.0, (area[1] - height).max(0.0))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AREA: [f32; 2] = [1400.0, 850.0];
+
+    fn rect(layout: &Layout, id: PanelId) -> Rect {
+        layout.rect(id, AREA).unwrap()
+    }
+
+    fn inside(layout: &Layout, area: [f32; 2]) {
+        for (id, rect) in layout.arrange(area) {
+            assert!(rect.x >= 0.0 && rect.x + rect.width <= area[0], "{id:?} {rect:?}");
+            assert!(rect.y >= 0.0 && rect.y + HEADER <= area[1], "{id:?} {rect:?}");
+        }
+    }
+
+    #[test]
+    fn the_starting_panels_fit_their_columns() {
+        let layout = Layout::default();
+        let [masks, inspector] = [PanelId::Masks, PanelId::Inspector].map(|id| rect(&layout, id));
+        assert!(masks.x + masks.width <= LEFT_COLUMN && inspector.x >= AREA[0] - RIGHT_COLUMN);
+        assert_eq!((masks.x, inspector.height), (16.0, 818.0));
+    }
+
+    #[test]
+    fn docked_panels_stack_and_the_inspector_takes_the_rest() {
+        let mut layout = Layout::default();
+        for id in PanelId::ALL {
+            layout.dock(id, Side::Left);
+        }
+        let [masks, loupe, inspector] = PanelId::ALL.map(|id| rect(&layout, id));
+        assert_eq!((masks.y, loupe.y, inspector.y), (0.0, 240.0, 540.0));
+        assert_eq!(inspector.height, 310.0);
+        inside(&layout, [1400.0, 300.0]);
+    }
+
+    #[test]
+    fn a_pinned_panel_stays_put() {
+        let mut layout = Layout::default();
+        layout.toggle_pinned(PanelId::Masks);
+        layout.dock(PanelId::Masks, Side::Right);
+        layout.nudge(PanelId::Masks, [50.0, 50.0], AREA);
+        layout.float(PanelId::Masks, AREA);
+        assert_eq!(layout.panel(PanelId::Masks).place, Place::Home);
+        layout.toggle_pinned(PanelId::Masks);
+        layout.dock(PanelId::Masks, Side::Right);
+        assert_eq!(layout.panel(PanelId::Masks).place, Place::Docked(Side::Right));
+    }
+
+    #[test]
+    fn a_moved_panel_is_clamped_and_follows_a_shrinking_window() {
+        let mut layout = Layout::default();
+        layout.nudge(PanelId::Loupe, [5000.0, 5000.0], AREA);
+        inside(&layout, AREA);
+        inside(&layout, [600.0, 300.0]);
+        // Growing again restores where it was put.
+        assert_eq!(rect(&layout, PanelId::Loupe).x, 1140.0);
+    }
+
+    #[test]
+    fn a_moved_panel_keeps_its_size() {
+        let mut layout = Layout::default();
+        layout.move_to(PanelId::Inspector, [500.0, 200.0], AREA);
+        let moved = rect(&layout, PanelId::Inspector);
+        assert_eq!((moved.x, moved.y, moved.height), (500.0, 200.0, 818.0));
+    }
+
+    #[test]
+    fn the_toolbar_follows_its_home_until_moved_and_stays_inside() {
+        let mut layout = Layout::default();
+        let size = [200.0, 34.0];
+        assert_eq!(layout.toolbar([500.0, 600.0], size, AREA), [500.0, 600.0]);
+        layout.move_toolbar([40.0, 50.0], size, AREA);
+        assert_eq!(layout.toolbar([500.0, 600.0], size, AREA), [40.0, 50.0]);
+        layout.move_toolbar([5000.0, 5000.0], size, AREA);
+        assert_eq!(layout.toolbar([500.0, 600.0], size, AREA), [1200.0, 816.0]);
+    }
+
+    #[test]
+    fn closing_collapsing_and_raising() {
+        let mut layout = Layout::default();
+        layout.set_hidden(PanelId::Masks, true);
+        layout.set_hidden(PanelId::Loupe, true);
+        layout.set_hidden(PanelId::Masks, false);
+        assert_eq!(layout.arrange(AREA).last().unwrap().0, PanelId::Masks);
+        layout.toggle_collapsed(PanelId::Masks);
+        assert_eq!(rect(&layout, PanelId::Masks).height, HEADER);
+    }
+}

@@ -63,6 +63,8 @@ pub struct Viewport {
     file_name: Option<SharedString>,
     /// Draw the display's color status in the corner. A layout that puts its own readouts there hides it.
     show_status: bool,
+    /// Show the window around the photo, not the engine's dark surround.
+    clear_surround: bool,
     camera: Camera,
     /// Whether the camera still shows the whole image, so a resize refits it.
     fitted: bool,
@@ -113,6 +115,7 @@ impl Viewport {
             render_error: None,
             file_name: None,
             show_status: true,
+            clear_surround: false,
             camera: Camera { center: [0.0; 2], zoom: 1.0 },
             fitted: true,
             image: None,
@@ -248,6 +251,13 @@ impl Viewport {
             self.show_status = show;
             cx.notify();
         }
+    }
+
+    /// Let what is behind the viewport show around the photo.
+    pub fn set_clear_surround(&mut self, clear: bool, cx: &mut Context<Self>) {
+        self.clear_surround = clear;
+        self.render_frame(cx);
+        cx.notify();
     }
 
     pub fn showing_original(&self) -> bool {
@@ -514,12 +524,13 @@ impl Viewport {
 
     fn render_frame(&mut self, cx: &mut Context<Self>) {
         let adjust = self.drawn_adjustments();
-        let (Some(develop), true) = (&self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
+        let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
             return;
         };
         // The comparison shows the file as it opened, with no mask over it.
         let overlay = self.overlay.filter(|_| !self.show_original);
         let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
+        develop.set_clear_surround(self.clear_surround);
         match self.presenter.render(develop, &view) {
             Ok(Some(surface)) => {
                 *self.surface.lock().unwrap_or_else(|error| error.into_inner()) = Some(surface);

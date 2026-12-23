@@ -127,6 +127,10 @@ fn readback_level(develop: &Develop, level: u32) -> (u32, u32, Vec<[f32; 3]>) {
 
 /// Draw the display pass into a `width` x `height` target and read it back.
 fn draw(develop: &Develop, view: &View) -> Vec<[f32; 3]> {
+    draw_rgba(develop, view).into_iter().map(|[r, g, b, _]| [r, g, b]).collect()
+}
+
+fn draw_rgba(develop: &Develop, view: &View) -> Vec<[f32; 4]> {
     let [width, height] = view.viewport;
     let texture = develop.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("target"),
@@ -233,6 +237,22 @@ fn neutral_view(develop: &mut Develop, scene: f32, adjust: impl FnOnce(WhiteBala
     let adjust = adjust(develop.as_shot_white().expect("the sample's white is expressible"));
     let view = View { viewport: [16, 16], center: [12.0, 12.0], zoom: 1.0, adjust, overlay: None };
     draw(develop, &view)[8 * 16 + 8]
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_clear_surround_leaves_the_target_transparent_around_the_photo() {
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(32, 32, |_, _, color| NEUTRAL[color as usize] * 0.5)).unwrap();
+    let adjust = Adjustments::as_shot(develop.as_shot_white());
+    // The viewport is twice the photo, so its corner is surround and its middle is photo.
+    let view = View { viewport: [64, 64], center: [16.0, 16.0], zoom: 1.0, adjust, overlay: None };
+    assert!(draw(&develop, &view)[0][0] > 0.0, "the surround is dark gray");
+    develop.set_clear_surround(true);
+    let drawn = draw_rgba(&develop, &view);
+    assert_eq!(drawn[0], [0.0; 4]);
+    let middle = drawn[32 * 64 + 32];
+    assert!(middle[0] > 0.0 && middle[3] == 1.0, "{middle:?}");
 }
 
 /// Decode and develop a real file: `OPENCR_DNG=/path/to/file.dng cargo test -- --ignored`.
