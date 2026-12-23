@@ -389,11 +389,19 @@ impl Develop {
         Ok(ProbeJob { device: self.device.clone(), staging, submission })
     }
 
+    /// Leave the target transparent around the photo, so what is under the surface shows.
+    pub fn set_clear_surround(&mut self, clear: bool) {
+        self.clear_surround = clear;
+    }
+
     /// Encode the display pass into `target`, which must be `Rgba16Float` and render-attachable.
     pub fn encode(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
         ensure!(!self.lost.load(Ordering::Acquire), "the GPU device was lost; restart opencr");
         let loaded = self.loaded.as_ref().context("no image loaded")?;
-        let params = Self::view_params(loaded, view)?;
+        let mut params = Self::view_params(loaded, view)?;
+        if self.clear_surround {
+            params.background = [0.0; 4];
+        }
         self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&params));
         let target_view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());

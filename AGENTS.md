@@ -12,6 +12,7 @@ relevant source before changing it, and keep responses concise.
 | `crates/opencr-core/` | Raw decoding, color science, GPU pipeline, viewport and develop sliders. |
 | `apps/opencr/` | The develop window and `--render`. |
 | `apps/darkroom/` | The Darkroom studio. |
+| `apps/bwlab/` | The BW Lab workspace. |
 
 `opencr-core` holds what both apps use. An app does not depend on the other app.
 Build interactive controls with XGPUI Luma controls, not styled `div` elements.

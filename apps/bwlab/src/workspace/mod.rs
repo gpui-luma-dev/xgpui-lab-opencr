@@ -1,0 +1,354 @@
+//! The window: a top bar over the work area, where the photo sits between the panel columns, with
+//! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
+mod controls;
+mod move_handle;
+mod panel;
+mod style;
+#[cfg(test)]
+mod tests;
+mod toolbar;
+mod tray;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels, Point, Render, SharedString, Window,
+    WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
+};
+use opencr_core::theme::LookExt;
+use xgpui_luma::theme::LumaChrome;
+use opencr_core::viewport::Viewport;
+use xgpui_luma::focus::LumaFocusScopeExt;
+use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
+use xgpui_luma_look_radix::Look;
+
+use self::controls::Controls;
+use crate::layout::{Layout, PanelId, Side, photo_rect};
+
+const TOP_BAR: f32 = 48.0;
+const WINDOW_SIZE: [f32; 2] = [1400.0, 900.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
+
+actions!(
+    bwlab,
+    [
+        /// Hide or show the panels, toolbar and presets, as Lightroom's Shift+Tab does.
+        ToggleSurround,
+        /// Show the photo alone on the whole screen, as Lightroom's F does, or go back.
+        ToggleFullScreen,
+        /// Go back from full screen.
+        ExitFullScreen
+    ]
+);
+
+/// The workspace's own keys. Call after the SDK's focus keys: Shift+Tab takes over their move to the
+/// previous control.
+pub(crate) fn bind_keys(cx: &mut App) {
+    // The context `luma_focus_scope` gives the workspace.
+    let context = Some("LumaFocus");
+    cx.bind_keys([
+        KeyBinding::new("shift-tab", ToggleSurround, context),
+        KeyBinding::new("f", ToggleFullScreen, context),
+        KeyBinding::new("escape", ExitFullScreen, context),
+    ]);
+}
+
+pub(crate) fn open(cx: &mut App, path: Option<PathBuf>) -> anyhow::Result<WindowHandle<Workspace>> {
+    let of = |[width, height]: [f32; 2]| size(px(width), px(height));
+    let bounds = Bounds::centered(None, of(WINDOW_SIZE), cx);
+    let window = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(of(MIN_WINDOW_SIZE)),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Workspace::new(window, cx)),
+    )?;
+    if let Some(path) = path {
+        window.update(cx, |workspace, _, cx| workspace.open_path(path, cx))?;
+    }
+    cx.activate(true);
+    Ok(window)
+}
+
+pub(crate) struct Workspace {
+    look: Arc<Look>,
+    focus_scope: FocusHandle,
+    viewport: Entity<Viewport>,
+    controls: Controls,
+    layout: Layout,
+    /// The work area under the top bar, as last drawn.
+    area: [f32; 2],
+    /// Where the last pressed panel header or toolbar grip was held.
+    grab: Point<Pixels>,
+    tray_open: bool,
+    /// Only the top bar and the photo are shown.
+    photo_only: bool,
+    full_screen: Option<FullScreen>,
+    /// Stand-ins until presets exist. The tray fits however many there are.
+    presets: Vec<SharedString>,
+    #[cfg(target_os = "macos")]
+    native_mode: Option<ThemeMode>,
+}
+
+/// What to undo on the way out of full screen.
+struct FullScreen {
+    /// The window was made to cover the screen for this, so it goes back afterwards.
+    entered_window: bool,
+}
+
+/// Cover the whole screen, or stop. On macOS this is the instant kind: the system's animated full
+/// screen cross-fades the old layout over the new one, which jitters from an expanded window.
+fn toggle_screen_cover(window: &mut Window) {
+    if cfg!(target_os = "macos") {
+        window.toggle_simple_fullscreen();
+    } else {
+        window.toggle_fullscreen();
+    }
+}
+
+impl Workspace {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let look = style::look(ThemeMode::Dark);
+        let focus_scope = cx.focus_handle();
+        window.focus(&focus_scope, cx);
+        let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
+        let viewport = cx.new(|_| Viewport::new(look.clone()));
+        // The photo sits straight on the work surface: no surround, and no status badge floating on it.
+        viewport.update(cx, |viewport, cx| {
+            viewport.set_clear_surround(true, cx);
+            viewport.set_show_status(false, cx);
+        });
+        cx.observe(&viewport, |_, _, cx| cx.notify()).detach();
+        // Closing a panel or hiding the surround can take the focused control with it, and the
+        // workspace's keys are only heard from inside its focus scope.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
+        let layout = Layout::default();
+        let controls = Controls::new(&look, &layout, cx);
+        Self {
+            look,
+            focus_scope,
+            viewport,
+            controls,
+            layout,
+            area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
+            grab: Point::default(),
+            tray_open: false,
+            photo_only: false,
+            full_screen: None,
+            presets: (1..=12).map(|number| format!("Preset {number}").into()).collect(),
+            #[cfg(target_os = "macos")]
+            native_mode: None,
+        }
+    }
+
+    fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.viewport.update(cx, |viewport, cx| viewport.open_path(path, cx));
+    }
+
+    fn open_file(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open raw photo".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.open_path(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Change the layout and redraw what shows it.
+    fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Layout)) {
+        edit(&mut self.layout);
+        for id in PanelId::ALL {
+            let controls = self.controls.panel(id);
+            let pinned = self.layout.panel(id).pinned;
+            // The pin and the grip both draw from this.
+            controls.pinned.set(pinned, &controls.pin, cx);
+            controls.collapsed.set(self.layout.panel(id).collapsed, &controls.collapse, cx);
+            controls.grip.update(cx, |_, cx| cx.notify());
+        }
+        let held = self.layout.all_pinned();
+        self.controls.toolbar_held.set(held, &self.controls.toolbar_grip, cx);
+        cx.notify();
+    }
+
+    /// A command from a panel's dock menu.
+    fn panel_command(&mut self, id: PanelId, command: &str, cx: &mut Context<Self>) {
+        let area = self.area;
+        self.change(cx, |layout| match command {
+            "left" => layout.dock(id, Side::Left),
+            "right" => layout.dock(id, Side::Right),
+            "float" => layout.float(id, area),
+            "reset" => layout.reset(id),
+            _ => {}
+        });
+    }
+
+    /// A command from the Panels menu: an action, or the key of a panel to show or hide.
+    fn panels_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        self.change(cx, |layout| match command {
+            "pin-all" => layout.pin_all(!layout.all_pinned()),
+            "reset-layout" => *layout = Layout::default(),
+            key => {
+                if let Some(id) = PanelId::ALL.into_iter().find(|id| id.key() == key) {
+                    layout.set_hidden(id, !layout.panel(id).hidden);
+                }
+            }
+        });
+        self.sync_panels_menu(cx);
+    }
+
+    fn close_panel(&mut self, id: PanelId, cx: &mut Context<Self>) {
+        self.change(cx, |layout| layout.set_hidden(id, true));
+        self.sync_panels_menu(cx);
+    }
+
+    fn sync_panels_menu(&mut self, cx: &mut Context<Self>) {
+        let items = controls::panels_items(&self.layout);
+        self.controls.panels_menu.update(cx, |menu, cx| menu.set_items(items, cx));
+    }
+
+    fn toggle_tray(&mut self, cx: &mut Context<Self>) {
+        self.tray_open = !self.tray_open;
+        self.controls.presets_open.set(self.tray_open, &self.controls.presets, cx);
+        cx.notify();
+    }
+
+    fn toggle_surround(&mut self, _: &ToggleSurround, _: &mut Window, cx: &mut Context<Self>) {
+        self.photo_only = !self.photo_only;
+        cx.notify();
+    }
+
+    fn toggle_full_screen(&mut self, _: &ToggleFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        match self.full_screen.take() {
+            Some(full_screen) => {
+                if full_screen.entered_window {
+                    toggle_screen_cover(window);
+                }
+            }
+            None => {
+                // A window in the system's full screen already covers the screen.
+                let entered_window = !window.is_fullscreen();
+                if entered_window {
+                    toggle_screen_cover(window);
+                }
+                self.full_screen = Some(FullScreen { entered_window });
+            }
+        }
+        cx.notify();
+    }
+
+    fn exit_full_screen(&mut self, _: &ExitFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_screen.is_some() {
+            self.toggle_full_screen(&ToggleFullScreen, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.look.set_mode(match self.look.mode() {
+            ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+        });
+        cx.bump_luma_theme_revision();
+        self.viewport.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// Have the window's native controls follow the theme.
+    #[cfg(target_os = "macos")]
+    fn sync_native_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.look.mode();
+        if cx.is_test() || self.native_mode == Some(mode) {
+            return;
+        }
+        self.native_mode = Some(mode);
+        window.defer(cx, move |window, _| {
+            if let Err(error) = opencr_core::native_appearance::sync(window, mode) {
+                log::warn!("could not synchronize bwlab's native appearance: {error:#}");
+            }
+            window.refresh();
+        });
+    }
+
+    fn top_bar(&self, chrome: &LumaChrome, cx: &App) -> impl IntoElement {
+        let file = self.viewport.read(cx).file_name().cloned();
+        div()
+            .flex_none()
+            .h(px(TOP_BAR))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .bg(chrome.panel_background)
+            .border_b_1()
+            .border_color(chrome.border)
+            .child(div().font_weight(gpui::FontWeight::BOLD).child("BW Lab"))
+            .child(div().flex_1().min_w_0().text_color(chrome.muted_text).children(file))
+            .child(self.controls.panels_menu.clone())
+            .children(self.controls.top_bar.iter().cloned())
+    }
+
+    /// Everything under the top bar, later children over earlier ones.
+    fn work_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let photo = photo_rect(self.area, self.tray_open, self.photo_only);
+        let surface = div().flex_1().min_h_0().relative().child(
+            div()
+                .debug_selector(|| "photo".into())
+                .absolute()
+                .left(px(photo.x))
+                .top(px(photo.y))
+                .w(px(photo.width))
+                .h(px(photo.height))
+                .child(self.viewport.clone()),
+        );
+        if self.photo_only {
+            return surface;
+        }
+        let panels: Vec<_> =
+            self.layout.arrange(self.area).into_iter().map(|(id, rect)| self.panel(id, rect, cx)).collect();
+        surface
+            .children(self.tray_open.then(|| self.tray()))
+            .child(self.presets_bar())
+            .children(panels)
+            // Over the panels, so it can't be lost under one.
+            .child(self.toolbar(cx))
+            .on_drag_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        self.sync_native_appearance(window, cx);
+        let viewport = window.viewport_size();
+        self.area = [viewport.width.as_f32(), (viewport.height.as_f32() - TOP_BAR).max(0.0)];
+        let chrome = self.look.chrome();
+        let root = div()
+            .luma_focus_scope(&self.focus_scope)
+            .on_action(cx.listener(|this, _: &opencr_core::Open, _, cx| this.open_file(cx)))
+            .on_action(cx.listener(Self::toggle_surround))
+            .on_action(cx.listener(Self::toggle_full_screen))
+            .on_action(cx.listener(Self::exit_full_screen))
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(chrome.body_text)
+            .font_family(style::FONT)
+            .text_size(px(13.0));
+        if self.full_screen.is_some() {
+            let photo = div().debug_selector(|| "photo".into()).size_full().child(self.viewport.clone());
+            return root.bg(gpui::black()).child(photo);
+        }
+        root.bg(chrome.content_background).child(self.top_bar(&chrome, cx)).child(self.work_area(cx))
+    }
+}

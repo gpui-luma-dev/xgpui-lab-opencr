@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/opencr-core", "apps/opencr", "apps/darkroom"]
+members = ["crates/opencr-core", "apps/opencr", "apps/darkroom", "apps/bwlab"]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,6 +43,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.dev.package.darkroom]
+opt-level = 1
+
+[profile.dev.package.bwlab]
 opt-level = 1
 
 [profile.dev.package.xgpui-luma]

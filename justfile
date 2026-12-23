@@ -13,6 +13,13 @@ opencr *args:
 darkroom *args:
     cargo run --locked -p darkroom -- {{ args }}
 
+# Run the BW Lab workspace; pass a DNG file.
+bwlab *args:
+    cargo run --locked -p bwlab -- {{ args }}
+
+bwlab-release *args:
+    cargo run --locked --release -p bwlab -- {{ args }}
+
 opencr-release *args:
     cargo run --locked --release -p opencr -- {{ args }}
 

@@ -201,6 +201,8 @@ pub struct Develop {
     denoiser: Denoiser,
     loaded: Option<Loaded>,
     lost: Arc<AtomicBool>,
+    /// Draw nothing where the photo isn't, in place of the dark surround.
+    clear_surround: bool,
 }
 
 impl Develop {

@@ -436,6 +436,7 @@ impl Develop {
             denoiser,
             loaded: None,
             lost,
+            clear_surround: false,
         })
     }
 }
