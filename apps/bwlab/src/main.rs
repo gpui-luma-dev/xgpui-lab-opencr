@@ -38,6 +38,13 @@ fn main() {
     };
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         cx.on_action(quit);
+        // Nothing reopens the window, so closing it ends the app.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-o", Open, None)]);
         cx.set_menus([Menu::new("bwlab").items([
             MenuItem::action("Open…", Open),

@@ -53,6 +53,8 @@ pub(super) struct PanelControls {
     /// Draws the pin in the accent color.
     pub pinned: Flag,
     pub collapse: Entity<Button>,
+    /// Turns the collapse arrow.
+    pub collapsed: Flag,
     pub close: Entity<Button>,
 }
 
@@ -180,13 +182,29 @@ fn panel_controls(id: PanelId, look: &Arc<Look>, cx: &mut Context<Workspace>) ->
         })
         .on_activate(cx, move |this: &mut Workspace, cx| this.change(cx, |layout| layout.toggle_pinned(id)))
         .spawn(cx);
+    let collapsed = Flag::default();
     let collapse = icon_button(name("collapse"), Icon::ChevronDown, look)
+        .content({
+            let collapsed = collapsed.clone();
+            move |model, _| {
+                let (icon, state) = if collapsed.get() {
+                    (Icon::ChevronRight, "collapsed")
+                } else {
+                    (Icon::ChevronDown, "expanded")
+                };
+                div().debug_selector(move || format!("{}-{state}", id.key())).child(lucide_icon(
+                    icon,
+                    model.foreground(),
+                    model.icon_size(),
+                ))
+            }
+        })
         .on_activate(cx, move |this: &mut Workspace, cx| this.change(cx, |layout| layout.toggle_collapsed(id)))
         .spawn(cx);
     let close = icon_button(name("close"), Icon::X, look)
         .on_activate(cx, move |this: &mut Workspace, cx| this.close_panel(id, cx))
         .spawn(cx);
-    PanelControls { grip, menu, pin, pinned, collapse, close }
+    PanelControls { grip, menu, pin, pinned, collapse, collapsed, close }
 }
 
 /// The Panels menu, which ticks the panels that show.

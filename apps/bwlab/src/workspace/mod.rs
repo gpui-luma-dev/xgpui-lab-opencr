@@ -121,6 +121,9 @@ impl Workspace {
             viewport.set_show_status(false, cx);
         });
         cx.observe(&viewport, |_, _, cx| cx.notify()).detach();
+        // Closing a panel or hiding the surround can take the focused control with it, and the
+        // workspace's keys are only heard from inside its focus scope.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
         let layout = Layout::default();
         let controls = Controls::new(&look, &layout, cx);
         Self {
@@ -169,6 +172,7 @@ impl Workspace {
             let pinned = self.layout.panel(id).pinned;
             // The pin and the grip both draw from this.
             controls.pinned.set(pinned, &controls.pin, cx);
+            controls.collapsed.set(self.layout.panel(id).collapsed, &controls.collapse, cx);
             controls.grip.update(cx, |_, cx| cx.notify());
         }
         let held = self.layout.all_pinned();
@@ -218,10 +222,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle_surround(&mut self, _: &ToggleSurround, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_surround(&mut self, _: &ToggleSurround, _: &mut Window, cx: &mut Context<Self>) {
         self.photo_only = !self.photo_only;
-        // A control that had the focus may be gone, which would leave the key unheard.
-        window.focus(&self.focus_scope, cx);
         cx.notify();
     }
 
@@ -241,7 +243,6 @@ impl Workspace {
                 self.full_screen = Some(FullScreen { entered_window });
             }
         }
-        window.focus(&self.focus_scope, cx);
         cx.notify();
     }
 

@@ -267,3 +267,30 @@ fn f_shows_the_photo_alone_and_escape_goes_back() {
         assert!(cx.debug_bounds("toolbar").is_some());
     }
 }
+
+#[test]
+fn keys_still_work_after_the_focused_control_goes_away() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let press = |cx: &mut VisualTestContext, key: &str| {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    };
+    for button in ["masks-close", "tray", "tray-close"] {
+        click(&mut cx, button);
+        press(&mut cx, "shift-tab");
+        assert!(cx.debug_bounds("toolbar").is_none(), "after {button}");
+        press(&mut cx, "shift-tab");
+    }
+}
+
+#[test]
+fn the_collapse_arrow_turns_with_its_panel() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    for collapsed in [true, false] {
+        click(&mut cx, "masks-collapse");
+        let icon = if collapsed { "masks-collapsed" } else { "masks-expanded" };
+        assert!(cx.debug_bounds(icon).is_some(), "{icon}");
+    }
+}
