@@ -1,5 +1,5 @@
 //! The window: a top bar over the work area, where the photo sits between the panel columns, with
-//! the toolbar and presets tray under it.
+//! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
 mod controls;
 mod move_handle;
 mod panel;
@@ -34,7 +34,11 @@ actions!(
     bwlab,
     [
         /// Hide or show the panels, toolbar and presets, as Lightroom's Shift+Tab does.
-        ToggleSurround
+        ToggleSurround,
+        /// Show the photo alone on the whole screen, as Lightroom's F does, or go back.
+        ToggleFullScreen,
+        /// Go back from full screen.
+        ExitFullScreen
     ]
 );
 
@@ -42,7 +46,12 @@ actions!(
 /// previous control.
 pub(crate) fn bind_keys(cx: &mut App) {
     // The context `luma_focus_scope` gives the workspace.
-    cx.bind_keys([KeyBinding::new("shift-tab", ToggleSurround, Some("LumaFocus"))]);
+    let context = Some("LumaFocus");
+    cx.bind_keys([
+        KeyBinding::new("shift-tab", ToggleSurround, context),
+        KeyBinding::new("f", ToggleFullScreen, context),
+        KeyBinding::new("escape", ExitFullScreen, context),
+    ]);
 }
 
 pub(crate) fn open(cx: &mut App, path: Option<PathBuf>) -> anyhow::Result<WindowHandle<Workspace>> {
@@ -76,10 +85,27 @@ pub(crate) struct Workspace {
     tray_open: bool,
     /// Only the top bar and the photo are shown.
     photo_only: bool,
+    full_screen: Option<FullScreen>,
     /// Stand-ins until presets exist. The tray fits however many there are.
     presets: Vec<SharedString>,
     #[cfg(target_os = "macos")]
     native_mode: Option<ThemeMode>,
+}
+
+/// What to undo on the way out of full screen.
+struct FullScreen {
+    /// The window was made to cover the screen for this, so it goes back afterwards.
+    entered_window: bool,
+}
+
+/// Cover the whole screen, or stop. On macOS this is the instant kind: the system's animated full
+/// screen cross-fades the old layout over the new one, which jitters from an expanded window.
+fn toggle_screen_cover(window: &mut Window) {
+    if cfg!(target_os = "macos") {
+        window.toggle_simple_fullscreen();
+    } else {
+        window.toggle_fullscreen();
+    }
 }
 
 impl Workspace {
@@ -107,6 +133,7 @@ impl Workspace {
             grab: Point::default(),
             tray_open: false,
             photo_only: false,
+            full_screen: None,
             presets: (1..=12).map(|number| format!("Preset {number}").into()).collect(),
             #[cfg(target_os = "macos")]
             native_mode: None,
@@ -198,6 +225,34 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_full_screen(&mut self, _: &ToggleFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        match self.full_screen.take() {
+            Some(full_screen) => {
+                if full_screen.entered_window {
+                    toggle_screen_cover(window);
+                }
+            }
+            None => {
+                // A window in the system's full screen already covers the screen.
+                let entered_window = !window.is_fullscreen();
+                if entered_window {
+                    toggle_screen_cover(window);
+                }
+                self.full_screen = Some(FullScreen { entered_window });
+            }
+        }
+        window.focus(&self.focus_scope, cx);
+        cx.notify();
+    }
+
+    fn exit_full_screen(&mut self, _: &ExitFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_screen.is_some() {
+            self.toggle_full_screen(&ToggleFullScreen, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.look.set_mode(match self.look.mode() {
             ThemeMode::Light => ThemeMode::Dark,
@@ -277,18 +332,22 @@ impl Render for Workspace {
         let viewport = window.viewport_size();
         self.area = [viewport.width.as_f32(), (viewport.height.as_f32() - TOP_BAR).max(0.0)];
         let chrome = self.look.chrome();
-        div()
+        let root = div()
             .luma_focus_scope(&self.focus_scope)
             .on_action(cx.listener(|this, _: &opencr_core::Open, _, cx| this.open_file(cx)))
             .on_action(cx.listener(Self::toggle_surround))
+            .on_action(cx.listener(Self::toggle_full_screen))
+            .on_action(cx.listener(Self::exit_full_screen))
             .size_full()
             .flex()
             .flex_col()
-            .bg(chrome.content_background)
             .text_color(chrome.body_text)
             .font_family(style::FONT)
-            .text_size(px(13.0))
-            .child(self.top_bar(&chrome, cx))
-            .child(self.work_area(cx))
+            .text_size(px(13.0));
+        if self.full_screen.is_some() {
+            let photo = div().debug_selector(|| "photo".into()).size_full().child(self.viewport.clone());
+            return root.bg(gpui::black()).child(photo);
+        }
+        root.bg(chrome.content_background).child(self.top_bar(&chrome, cx)).child(self.work_area(cx))
     }
 }

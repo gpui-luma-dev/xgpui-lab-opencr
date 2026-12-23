@@ -39,7 +39,11 @@ fn main() {
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         cx.on_action(quit);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-o", Open, None)]);
-        cx.set_menus([Menu::new("bwlab").items([MenuItem::action("Open…", Open), MenuItem::action("Quit", Quit)])]);
+        cx.set_menus([Menu::new("bwlab").items([
+            MenuItem::action("Open…", Open),
+            MenuItem::action("Full Screen", workspace::ToggleFullScreen),
+            MenuItem::action("Quit", Quit),
+        ])]);
         if let Err(error) = xgpui_luma::init(cx).and_then(|_| {
             xgpui_luma::focus::bind_default_focus_keys(cx);
             xgpui_luma::key_handling::bind_default_control_keys(cx);

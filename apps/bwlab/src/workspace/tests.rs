@@ -244,3 +244,26 @@ fn the_menus_dock_hide_and_reset_panels() {
         })
         .unwrap();
 }
+
+// The test window can't show that it covers the screen, so this checks only what is drawn.
+#[test]
+fn f_shows_the_photo_alone_and_escape_goes_back() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let press = |cx: &mut VisualTestContext, key| {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    };
+    let before = cx.debug_bounds("photo").unwrap();
+
+    for leave in ["escape", "f"] {
+        press(&mut cx, "f");
+        let photo = cx.debug_bounds("photo").unwrap();
+        assert_eq!(photo, Bounds::new(Point::default(), size(px(1400.0), px(900.0))));
+        assert!(cx.debug_bounds("toolbar").is_none() && cx.debug_bounds("panel-masks").is_none());
+
+        press(&mut cx, leave);
+        assert_eq!(cx.debug_bounds("photo").unwrap(), before, "{leave} goes back");
+        assert!(cx.debug_bounds("toolbar").is_some());
+    }
+}

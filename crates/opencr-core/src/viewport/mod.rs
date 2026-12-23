@@ -647,7 +647,7 @@ impl Render for Viewport {
             .id("opencr-viewport")
             .size_full()
             .relative()
-            .bg(chrome.content_background)
+            .when(!self.clear_surround, |viewport| viewport.bg(chrome.content_background))
             .when(self.picking, |viewport| viewport.cursor(CursorStyle::Crosshair))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(event, cx)))
             .on_mouse_down(
