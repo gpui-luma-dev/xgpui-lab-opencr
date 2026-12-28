@@ -1,4 +1,4 @@
-//! JPEG screen-space preview. Neutral photos only need the transparent hatch layer.
+//! JPEG screen-space preview. Neutral photos use a transparent overlay.
 //! Only one job runs. A zoom or selection change replaces the pending request.
 mod mips;
 mod render;
@@ -28,6 +28,7 @@ pub(super) struct Preview {
 struct Request {
     levels: Levels,
     grayscale: bool,
+    clipping: bool,
     photo: gpui::ImageId,
     camera: Camera,
     extent: [u32; 2],
@@ -108,14 +109,21 @@ impl Viewport {
         Some((target, current.overlay.clone()))
     }
 
-    pub(super) fn refresh_jpeg_preview(&mut self, levels: Levels, zones: Zones, cx: &mut Context<Self>) {
+    pub(super) fn refresh_jpeg_preview(
+        &mut self,
+        levels: Levels,
+        zones: Zones,
+        clipping: bool,
+        cx: &mut Context<Self>,
+    ) {
         let request = self
             .jpeg
             .as_ref()
-            .filter(|_| (zones.bits() != 0 || levels != Levels::default()) && !self.extent.contains(&0))
+            .filter(|_| (clipping || zones.bits() != 0 || levels != Levels::default()) && !self.extent.contains(&0))
             .map(|jpeg| Request {
                 levels,
                 grayscale: self.jpeg_grayscale(),
+                clipping,
                 photo: jpeg.image.id,
                 camera: self.camera,
                 extent: self.extent,
@@ -142,15 +150,16 @@ impl Viewport {
             .jpeg_preview
             .frame
             .as_ref()
-            .filter(|frame| frame.request.levels == request.levels)
+            .filter(|frame| frame.request.levels == request.levels && frame.request.clipping == request.clipping)
             .and_then(|frame| frame.overview.clone());
         let worker = cx.background_executor().spawn(async move {
             let bytes = source.as_bytes(0).expect("JPEG frame");
             let wrap = |pixels| Arc::new(RenderImage::new([Frame::new(pixels)]));
             let pixels = request.render(bytes, size, &mut tones, &mips);
             let overview = cached_overview.or_else(|| {
-                (request.levels != Levels::default())
-                    .then(|| wrap(mips.overview(bytes, size, &request.levels.table(), request.grayscale)))
+                (request.levels != Levels::default()).then(|| {
+                    wrap(mips.overview(bytes, size, &request.levels.table(), request.grayscale, request.clipping))
+                })
             });
             (PreviewFrame { request, overlay: wrap(pixels), overview }, tones)
         });
@@ -168,17 +177,22 @@ impl Viewport {
 }
 
 impl Request {
+    fn needs_tones(self) -> bool {
+        self.clipping || self.levels != Levels::default()
+    }
+
     fn same_adjusted_source(self, other: Self) -> bool {
-        self.levels != Levels::default()
-            && other.levels != Levels::default()
-            && self.photo == other.photo
-            && self.grayscale == other.grayscale
+        self.needs_tones() && other.needs_tones() && self.photo == other.photo && self.grayscale == other.grayscale
     }
 
     // Preserve an intermediate result while zooming or dragging, but never
     // display an obsolete zone selection or reproject a stripe-only overlay.
     fn can_display(self, other: Self) -> bool {
-        self == other || (self.same_adjusted_source(other) && self.zones == other.zones)
+        self == other
+            || (self.same_adjusted_source(other)
+                && self.zones == other.zones
+                && self.clipping == other.clipping
+                && (self.levels == Levels::default()) == (other.levels == Levels::default()))
     }
 
     // The LUT and hatch are applied after sampling, so neither changes this cache.

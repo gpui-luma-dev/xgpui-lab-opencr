@@ -11,7 +11,7 @@ struct View {
     camera_to_working: mat3x3<f32>, // camera RGB (as stored in the working image) to Rec.2020
     wb: mat3x3<f32>,       // white balance correction, working to working
     luma_saturation: vec4<f32>, // working-space luma weights; w is the saturation gain
-    display_luma: vec4<f32>,    // linear Display P3 luma weights in xyz; w holds the display zone bits
+    display_luma: vec4<f32>,    // linear Display P3 luma weights in xyz; w holds zone and clipping flags
     // Shadows and highlights (-1..1 gain amounts), then the black and white points as displayed
     // (sRGB-encoded) values: 0 and 1 leave the image alone.
     tone_zones: vec4<f32>,

@@ -366,3 +366,36 @@ fn levels_only_map_the_current_side_and_preserve_the_input_histogram() {
     develop.set_levels(Levels::default());
     assert_eq!(draw(&develop, &view), baseline);
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn clipping_warnings_follow_levels_only_on_the_edited_side() {
+    use super::{
+        gpu::Split,
+        levels::{Handle, Levels},
+        histogram::Zones,
+    };
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.3)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    develop.set_split(Some(Split::Vertical(64)));
+    let baseline = draw(&develop, &view);
+    let counts = histogram(&develop, adjust);
+    develop.set_clipping_warnings(true);
+    assert_eq!(draw(&develop, &view)[96], baseline[96]);
+    let mut zones = Zones::default();
+    zones.toggle(0);
+    zones.toggle(10);
+    develop.set_zone_mask(zones);
+    for (handle, value, warning) in [(Handle::Black, 0.88, [0., 0., 1.]), (Handle::White, 0.12, [1., 0., 0.])] {
+        let mut levels = Levels::default();
+        levels.move_to(handle, value);
+        develop.set_levels(levels);
+        let result = draw(&develop, &view);
+        assert_eq!(result[32], baseline[32]);
+        assert_eq!(result[96], warning);
+        assert_eq!(result[97], warning);
+        assert_eq!(histogram(&develop, adjust), counts);
+    }
+}

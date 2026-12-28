@@ -213,6 +213,7 @@ pub struct Develop {
     lost: Arc<AtomicBool>,
     /// Draw nothing where the photo isn't, in place of the dark surround.
     clear_surround: bool,
+    clipping_warnings: bool,
     zone_mask: super::histogram::Zones,
     levels: Option<(super::levels::Levels, [f32; super::histogram::BINS])>,
 }

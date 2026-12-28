@@ -8,6 +8,7 @@ fn levels_preserves_one_pixel_detail_on_a_retina_viewport() {
     let request = Request {
         levels,
         grayscale: true,
+        clipping: false,
         photo: gpui::ImageId(1),
         camera: Camera { center: [2048., 2.], zoom: 1. },
         extent: [4096, 4],
@@ -80,6 +81,7 @@ fn jpeg_stripes_follow_selected_tones_and_camera_without_marking_the_surround() 
     let mut request = Request {
         levels: Levels::default(),
         grayscale: true,
+        clipping: false,
         photo: gpui::ImageId(1),
         camera: Camera { center: [18.0, 6.0], zoom: 1.0 },
         extent: [60, 12],
@@ -113,6 +115,7 @@ fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
     let original = Request {
         levels,
         grayscale: true,
+        clipping: false,
         photo: gpui::ImageId(1),
         camera: Camera { center: [20., 10.], zoom: 1. },
         extent: [40, 20],
@@ -132,4 +135,37 @@ fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
     ] {
         assert!(!next.same_samples(original) && !next.can_display(original));
     }
+}
+
+#[test]
+fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
+    use crate::engine::levels::Handle;
+    let photo: Vec<u8> = [0, 1, 128, 254, 255].into_iter().flat_map(|v| [v, v, v, 255]).collect();
+    let mut request = Request {
+        levels: Levels::default(),
+        grayscale: true,
+        clipping: true,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [2.5, 0.5], zoom: 1. },
+        extent: [5, 1],
+        zones: Zones::default(),
+    };
+    request.zones.toggle(0);
+    let mut cache = None;
+    let mips = Mips::default();
+    let render = |req: Request, cache: &mut Option<_>| {
+        req.render(&photo, [5, 1], cache, &mips).pixels().map(|p| p.0).collect::<Vec<_>>()
+    };
+    let blue = [255, 0, 0, 255];
+    let red = [0, 0, 255, 255];
+    assert_eq!(render(request, &mut cache), [blue, [0; 4], [0; 4], [0; 4], red]);
+    request.levels.move_to(Handle::Black, 0.1);
+    request.levels.move_to(Handle::White, 0.9);
+    let edited = render(request, &mut cache);
+    assert_eq!(edited, [blue, blue, [128, 128, 128, 255], red, red]);
+    let cover = mips.overview(&photo, [5, 1], &request.levels.table(), true, true);
+    assert_eq!(cover.pixels().map(|p| p.0).collect::<Vec<_>>(), edited);
+    request.extent = [7, 1];
+    let wide = render(request, &mut None);
+    assert_eq!((wide[0], wide[6]), ([0; 4], [0; 4]));
 }

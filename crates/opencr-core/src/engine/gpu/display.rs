@@ -414,6 +414,10 @@ impl Develop {
         self.zone_mask = zones;
     }
 
+    pub(crate) fn set_clipping_warnings(&mut self, enabled: bool) {
+        self.clipping_warnings = enabled;
+    }
+
     /// Encode the display pass into `target`, which must be `Rgba16Float` and render-attachable.
     pub fn encode(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
         self.encode_frame(target, view, true)
@@ -429,7 +433,9 @@ impl Develop {
         let mut params = Self::view_params(loaded, view)?;
         let split = if display { self.split } else { None };
         if display {
-            params.display_luma[3] = f32::from(self.zone_mask.bits());
+            // Bits 0..10 select zones. Bit 11 enables endpoint warnings on the edited side.
+            let flags = self.zone_mask.bits() | (u16::from(self.clipping_warnings) << 11);
+            params.display_luma[3] = f32::from(flags);
             if let Some((_, lut)) = &self.levels {
                 params.levels.as_flattened_mut().copy_from_slice(lut);
             }

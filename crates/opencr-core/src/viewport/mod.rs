@@ -65,6 +65,7 @@ pub struct Viewport {
     original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
     levels: crate::engine::levels::Levels,
+    clipping_warnings: bool,
     zone_mask: crate::engine::histogram::Zones,
     jpeg_preview: jpeg_preview::Preview,
     look: Arc<Look>,
@@ -129,6 +130,7 @@ impl Viewport {
             monochrome: false,
             original: Default::default(),
             jpeg: None,
+            clipping_warnings: false,
             zone_mask: Default::default(),
             jpeg_preview: Default::default(),
             levels: Default::default(),
@@ -481,6 +483,12 @@ impl Viewport {
         self
     }
 
+    /// Mark the two endpoint bins of the edited image without changing its pixels.
+    pub fn with_clipping_warnings(mut self) -> Self {
+        self.clipping_warnings = true;
+        self
+    }
+
     fn jpeg_grayscale(&self) -> bool {
         self.shown_adjustments().saturation == -1.0
     }
@@ -622,7 +630,8 @@ impl Viewport {
             self.zone_mask
         };
         let levels = self.displayed_levels();
-        self.refresh_jpeg_preview(levels, zones, cx);
+        let clipping = self.clipping_warnings && !self.show_original;
+        self.refresh_jpeg_preview(levels, zones, clipping, cx);
         let adjust = self.drawn_adjustments();
         let split = self.divider().map(|divider| divider.physical(self.scale));
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
@@ -634,6 +643,7 @@ impl Viewport {
         develop.set_levels(levels);
         develop.set_split(split);
         develop.set_zone_mask(zones);
+        develop.set_clipping_warnings(clipping);
         develop.set_clear_surround(self.clear_surround);
         match self.presenter.render(develop, &view) {
             Ok(Some(surface)) => {

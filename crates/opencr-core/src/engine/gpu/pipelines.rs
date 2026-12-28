@@ -443,6 +443,7 @@ impl Develop {
             loaded: None,
             lost,
             clear_surround: false,
+            clipping_warnings: false,
             zone_mask: Default::default(),
             levels: Default::default(),
         })
