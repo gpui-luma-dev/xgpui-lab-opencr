@@ -1,4 +1,5 @@
 //! The Luma buttons and menus, created once and placed by the views.
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -59,8 +60,7 @@ pub(super) struct PanelControls {
 }
 
 pub(super) struct Controls {
-    /// In `PanelId` order.
-    panels: [PanelControls; 3],
+    panels: HashMap<PanelId, PanelControls>,
     /// Shows and hides panels, from the top bar.
     pub panels_menu: Entity<PopupMenu>,
     /// The top bar's buttons, left to right.
@@ -77,12 +77,13 @@ pub(super) struct Controls {
 
 impl Controls {
     pub fn new(look: &Arc<Look>, layout: &Layout, cx: &mut Context<Workspace>) -> Self {
-        let panels = PanelId::ALL.map(|id| panel_controls(id, look, cx));
+        let panels = layout.ids().map(|id| (id, panel_controls(id, look, cx))).collect();
         let panels_menu = radix::PopupMenu::new("panels")
             .look(look)
             .gray()
             .size(ButtonSize::Two)
             .label("Panels")
+            .with_template_modifier(|root, _| root.debug_selector(|| "panels".into()))
             .items(panels_items(layout))
             .on_select(cx, |this: &mut Workspace, item, _, cx| this.panels_command(item.as_ref(), cx))
             .spawn(cx);
@@ -143,8 +144,16 @@ impl Controls {
         }
     }
 
+    pub fn add_panel(&mut self, id: PanelId, look: &Arc<Look>, cx: &mut Context<Workspace>) {
+        self.panels.insert(id, panel_controls(id, look, cx));
+    }
+
+    pub fn retain_built_ins(&mut self) {
+        self.panels.retain(|id, _| !matches!(id, PanelId::Blank(_)));
+    }
+
     pub fn panel(&self, id: PanelId) -> &PanelControls {
-        &self.panels[id as usize]
+        &self.panels[&id]
     }
 }
 
@@ -209,13 +218,11 @@ fn panel_controls(id: PanelId, look: &Arc<Look>, cx: &mut Context<Workspace>) ->
 
 /// The Panels menu, which ticks the panels that show.
 pub(super) fn panels_items(layout: &Layout) -> Vec<MenuItem> {
-    let mut items: Vec<MenuItem> = PanelId::ALL
-        .into_iter()
-        .map(|id| {
-            let tick = if layout.panel(id).hidden { "   " } else { "✓ " };
-            MenuItem::new(id.key()).label(format!("{tick}{}", id.title()))
-        })
-        .collect();
+    let mut items = vec![MenuItem::new("new-panel").label("New Panel"), MenuItem::separator("new-separator")];
+    items.extend(layout.ids().map(|id| {
+        let tick = if layout.panel(id).hidden { "   " } else { "✓ " };
+        MenuItem::new(id.key()).label(format!("{tick}{}", id.title()))
+    }));
     items.push(MenuItem::separator("separator"));
     items.push(MenuItem::new("pin-all").label(if layout.all_pinned() { "Unpin all" } else { "Pin all" }));
     items.push(MenuItem::new("reset-layout").label("Reset layout"));

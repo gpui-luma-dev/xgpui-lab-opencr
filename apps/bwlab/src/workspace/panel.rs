@@ -18,7 +18,7 @@ impl Workspace {
             style::RADIUS
         };
         style::card(&chrome)
-            .id(key)
+            .id(SharedString::from(key.clone()))
             .debug_selector(move || format!("panel-{key}"))
             .absolute()
             .left(px(rect.x))
@@ -86,5 +86,7 @@ fn panel_body(id: PanelId, chrome: &LumaChrome) -> impl IntoElement {
         .p(px(12.0))
         .border_t_1()
         .border_color(chrome.border)
-        .child(div().text_color(chrome.muted_text).child(format!("{} will go here.", id.title())))
+        .when(!matches!(id, PanelId::Blank(_)), |body| {
+            body.child(div().text_color(chrome.muted_text).child(format!("{} will go here.", id.title())))
+        })
 }

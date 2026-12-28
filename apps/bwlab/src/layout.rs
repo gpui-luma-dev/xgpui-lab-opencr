@@ -1,5 +1,7 @@
 //! Where everything goes. Plain data with no UI types, in pixels of the work area under the top bar.
 
+use std::collections::BTreeMap;
+
 /// The height of a panel's header, all that shows of a collapsed one.
 pub const HEADER: f32 = 36.0;
 /// The space between panels, and between a panel and the edge.
@@ -18,51 +20,55 @@ const TOOLBAR_ROW: f32 = 44.0;
 /// The least a docked inspector keeps when it shares its side with panels at home.
 const INSPECTOR_MIN: f32 = 200.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PanelId {
     Masks,
     Loupe,
     Inspector,
+    Blank(usize),
 }
 
 impl PanelId {
-    pub const ALL: [Self; 3] = [Self::Masks, Self::Loupe, Self::Inspector];
+    pub const BUILT_INS: [Self; 3] = [Self::Masks, Self::Loupe, Self::Inspector];
 
-    pub fn key(self) -> &'static str {
+    pub fn key(self) -> String {
         match self {
-            Self::Masks => "masks",
-            Self::Loupe => "loupe",
-            Self::Inspector => "inspector",
+            Self::Masks => "masks".into(),
+            Self::Loupe => "loupe".into(),
+            Self::Inspector => "inspector".into(),
+            Self::Blank(n) => format!("blank-{n}"),
         }
     }
 
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            Self::Masks => "Masks",
-            Self::Loupe => "Loupe & Zones",
-            Self::Inspector => "Inspector",
+            Self::Masks => "Masks".into(),
+            Self::Loupe => "Loupe & Zones".into(),
+            Self::Inspector => "Inspector".into(),
+            Self::Blank(n) => format!("Panel {n}"),
         }
     }
 
     pub fn width(self) -> f32 {
         match self {
-            Self::Masks | Self::Loupe => 260.0,
+            Self::Masks | Self::Loupe | Self::Blank(_) => 260.0,
             Self::Inspector => 308.0,
         }
     }
 
     /// The column the panel starts in.
-    fn home_side(self) -> Side {
+    fn home_side(self) -> Option<Side> {
         match self {
-            Self::Masks | Self::Loupe => Side::Left,
-            Self::Inspector => Side::Right,
+            Self::Masks | Self::Loupe => Some(Side::Left),
+            Self::Inspector => Some(Side::Right),
+            Self::Blank(_) => None,
         }
     }
 
     /// The height outside a dock. The inspector docked takes what its side has left.
     fn height(self) -> f32 {
         match self {
-            Self::Masks => 240.0,
+            Self::Masks | Self::Blank(_) => 240.0,
             Self::Loupe => 300.0,
             Self::Inspector => 560.0,
         }
@@ -154,26 +160,40 @@ pub fn toolbar_home(area: Rect, image: Option<[u32; 2]>, toolbar_width: f32) -> 
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
-    panels: [Panel; 3],
+    panels: BTreeMap<PanelId, Panel>,
     /// Back to front.
-    order: [PanelId; 3],
+    order: Vec<PanelId>,
     /// Where the toolbar was put; unset, it follows the photo.
     toolbar: Option<Anchor>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { panels: Default::default(), order: PanelId::ALL, toolbar: None }
+        let panels = PanelId::BUILT_INS.map(|id| (id, Panel::default())).into();
+        Self { panels, order: PanelId::BUILT_INS.to_vec(), toolbar: None }
     }
 }
 
 impl Layout {
+    pub fn ids(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.panels.keys().copied()
+    }
+
+    pub fn add_blank_panel(&mut self, area: [f32; 2]) -> PanelId {
+        let number = self.panels.len() - PanelId::BUILT_INS.len() + 1;
+        let id = PanelId::Blank(number);
+        self.panels.insert(id, Panel::default());
+        self.order.push(id);
+        self.reset(id, area);
+        id
+    }
+
     pub fn panel(&self, id: PanelId) -> Panel {
-        self.panels[id as usize]
+        self.panels[&id]
     }
 
     fn panel_mut(&mut self, id: PanelId) -> &mut Panel {
-        &mut self.panels[id as usize]
+        self.panels.get_mut(&id).unwrap()
     }
 
     /// Move `id` unless it is pinned.
@@ -187,8 +207,16 @@ impl Layout {
         self.place(id, Place::Docked(side));
     }
 
-    pub fn reset(&mut self, id: PanelId) {
-        self.place(id, Place::Home);
+    pub fn reset(&mut self, id: PanelId, area: [f32; 2]) {
+        if let PanelId::Blank(number) = id {
+            let offset = ((number - 1) % 7) as f32 * 32.0;
+            let x = (area[0] - id.width()) / 2.0 + offset;
+            let y = ((area[1] - id.height()) / 3.0 + offset).min((area[1] - id.height() - GAP).max(0.0));
+            let at = Anchor::new(clamp(id, [x, y], area), [id.width(), HEADER], area);
+            self.place(id, Place::Float { at, height: id.height() });
+        } else {
+            self.place(id, Place::Home);
+        }
     }
 
     /// Lift `id` off where it is, just clear of it, so that the change shows.
@@ -246,11 +274,11 @@ impl Layout {
     }
 
     pub fn all_pinned(&self) -> bool {
-        self.panels.iter().all(|panel| panel.pinned)
+        self.panels.values().all(|panel| panel.pinned)
     }
 
     pub fn pin_all(&mut self, pinned: bool) {
-        for panel in &mut self.panels {
+        for panel in self.panels.values_mut() {
             panel.pinned = pinned;
         }
     }
@@ -275,8 +303,8 @@ impl Layout {
         let mut docked_to = [0.0_f32; 2];
 
         for side in [Side::Left, Side::Right] {
-            let docked: Vec<PanelId> = PanelId::ALL
-                .into_iter()
+            let docked: Vec<PanelId> = self
+                .ids()
                 .filter(|&id| !self.panel(id).hidden && self.panel(id).place == Place::Docked(side))
                 .collect();
             // What the panels at home on this side need below the dock.
@@ -302,7 +330,7 @@ impl Layout {
         }
 
         // Panels at home keep to their column, below whatever is docked there.
-        let mut home = [[0.0; 2]; 3];
+        let mut home = BTreeMap::new();
         for side in [Side::Left, Side::Right] {
             let docked = docked_to[side as usize];
             let mut free = if docked > 0.0 { docked + GAP } else { GAP };
@@ -319,18 +347,18 @@ impl Layout {
                 };
                 let y = free.max(start);
                 free = y + self.height_at_home(id) + GAP;
-                home[id as usize] = [x, y];
+                home.insert(id, [x, y]);
             }
         }
 
-        for id in self.order {
+        for &id in &self.order {
             let panel = self.panel(id);
             if panel.hidden || matches!(panel.place, Place::Docked(_)) {
                 continue;
             }
             let wanted = match panel.place {
                 Place::Float { at, .. } => at.resolve([id.width(), HEADER], area),
-                _ => home[id as usize],
+                _ => home[&id],
             };
             let [x, y] = clamp(id, wanted, area);
             let tall = if panel.collapsed {
@@ -350,9 +378,9 @@ impl Layout {
 
     /// The panels showing at their starting places on `side`, top first.
     fn at_home(&self, side: Side) -> impl Iterator<Item = PanelId> {
-        PanelId::ALL.into_iter().filter(move |&id| {
+        PanelId::BUILT_INS.into_iter().filter(move |&id| {
             let panel = self.panel(id);
-            id.home_side() == side && !panel.hidden && panel.place == Place::Home
+            id.home_side() == Some(side) && !panel.hidden && panel.place == Place::Home
         })
     }
 
@@ -399,10 +427,10 @@ mod tests {
     #[test]
     fn docked_panels_stack_and_the_inspector_takes_the_rest() {
         let mut layout = Layout::default();
-        for id in PanelId::ALL {
+        for id in PanelId::BUILT_INS {
             layout.dock(id, Side::Left);
         }
-        let [masks, loupe, inspector] = PanelId::ALL.map(|id| rect(&layout, id));
+        let [masks, loupe, inspector] = PanelId::BUILT_INS.map(|id| rect(&layout, id));
         assert_eq!((masks.y, loupe.y, inspector.y), (0.0, 240.0, 540.0));
         assert_eq!(inspector.height, 310.0);
         inside(&layout, [1400.0, 300.0]);
@@ -495,7 +523,7 @@ mod tests {
                 }
             }
         };
-        for id in PanelId::ALL {
+        for id in PanelId::BUILT_INS {
             for side in [Side::Left, Side::Right] {
                 let mut layout = Layout::default();
                 layout.dock(id, side);

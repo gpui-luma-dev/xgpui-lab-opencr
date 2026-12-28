@@ -363,3 +363,38 @@ fn the_collapse_arrow_turns_with_its_panel() {
         assert!(cx.debug_bounds(icon).is_some(), "{icon}");
     }
 }
+
+#[test]
+fn new_panel_creates_independent_blank_panels() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    click(&mut cx, "masks-collapse");
+
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    for _ in 0..2 {
+        click(&mut cx, "panels");
+        click(&mut cx, "menu-row-new-panel");
+    }
+    let first = cx.debug_bounds("panel-blank-1").unwrap();
+    let second = cx.debug_bounds("panel-blank-2").unwrap();
+    assert_eq!(first.size, size(px(260.0), px(240.0)));
+    assert_ne!(first.origin, second.origin);
+    click(&mut cx, "blank-2-collapse");
+    assert_eq!(cx.debug_bounds("panel-blank-1").unwrap(), first);
+    assert_eq!(cx.debug_bounds("panel-blank-2").unwrap().size.height, px(HEADER));
+    click(&mut cx, "blank-2-close");
+    assert!(cx.debug_bounds("panel-blank-2").is_none());
+    window.update(&mut cx, |this, _, cx| this.panels_command("blank-2", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-blank-2").is_some());
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.panels_command("reset-layout", cx);
+            assert_eq!(this.layout, Layout::default());
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-blank-1").is_none());
+    assert!(cx.debug_bounds("panel-blank-2").is_none());
+}

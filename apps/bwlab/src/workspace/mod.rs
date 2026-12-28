@@ -172,7 +172,11 @@ impl Workspace {
     /// Change the layout and redraw what shows it.
     fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Layout)) {
         edit(&mut self.layout);
-        for id in PanelId::ALL {
+        self.sync_layout(cx);
+    }
+
+    fn sync_layout(&self, cx: &mut Context<Self>) {
+        for id in self.layout.ids() {
             let controls = self.controls.panel(id);
             let pinned = self.layout.panel(id).pinned;
             // The pin and the grip both draw from this.
@@ -192,22 +196,32 @@ impl Workspace {
             "left" => layout.dock(id, Side::Left),
             "right" => layout.dock(id, Side::Right),
             "float" => layout.float(id, area),
-            "reset" => layout.reset(id),
+            "reset" => layout.reset(id, area),
             _ => {}
         });
     }
 
     /// A command from the Panels menu: an action, or the key of a panel to show or hide.
     fn panels_command(&mut self, command: &str, cx: &mut Context<Self>) {
-        self.change(cx, |layout| match command {
-            "pin-all" => layout.pin_all(!layout.all_pinned()),
-            "reset-layout" => *layout = Layout::default(),
+        match command {
+            "new-panel" => {
+                let id = self.layout.add_blank_panel(self.area);
+                self.controls.add_panel(id, &self.look, cx);
+                self.surround_hidden = false;
+            }
+            "pin-all" => self.layout.pin_all(!self.layout.all_pinned()),
+            "reset-layout" => {
+                self.layout = Layout::default();
+                self.controls.retain_built_ins();
+            }
             key => {
-                if let Some(id) = PanelId::ALL.into_iter().find(|id| id.key() == key) {
-                    layout.set_hidden(id, !layout.panel(id).hidden);
+                let selected = self.layout.ids().find(|id| id.key() == key);
+                if let Some(id) = selected {
+                    self.layout.set_hidden(id, !self.layout.panel(id).hidden);
                 }
             }
-        });
+        }
+        self.sync_layout(cx);
         self.sync_panels_menu(cx);
     }
 
