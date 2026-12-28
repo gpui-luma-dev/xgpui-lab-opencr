@@ -45,7 +45,7 @@ fn the_panel_buttons_and_arrow_keys_change_the_layout() {
     assert_eq!(photo, Bounds::new(gpui::point(px(0.0), px(TOP_BAR)), size(px(1400.0), px(900.0 - TOP_BAR))));
 
     // Closing or docking panels leaves it where it is.
-    click(&mut cx, "inspector-close");
+    click(&mut cx, "adjustments-close");
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
 
     click(&mut cx, "masks-collapse");
@@ -159,7 +159,7 @@ fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
         cx.run_until_parked();
     };
     let left = cx.debug_bounds("panel-masks").unwrap().center();
-    let right = cx.debug_bounds("panel-inspector").unwrap().center();
+    let right = cx.debug_bounds("panel-adjustments").unwrap().center();
     let fitted = corners(&mut cx);
     assert!((fitted[0].x - px(FIT_SIDE)).abs() < px(0.01));
     assert!((fitted[1].x - px(1350.0 - FIT_SIDE)).abs() < px(0.01));
@@ -222,7 +222,7 @@ fn shift_tab_preserves_the_image_and_restores_the_work_panels() {
             click(&mut cx, "tray");
         }
         assert_eq!(image(&mut cx), before);
-        let controls = ["panel-masks", "panel-loupe", "panel-inspector", "toolbar", "tray", "presets-tray"];
+        let controls = ["panel-masks", "panel-loupe", "panel-adjustments", "toolbar", "tray", "presets-tray"];
         let positions = controls.map(|name| cx.debug_bounds(name));
         assert_eq!(cx.debug_bounds("presets-tray").is_some(), tray_open);
         cx.simulate_keystrokes("shift-tab");
@@ -282,12 +282,12 @@ fn a_dragged_panel_lands_where_it_is_let_go() {
     let after = cx.debug_bounds("panel-masks").unwrap();
     assert_eq!(after.origin, before.origin + gpui::point(px(400.0), px(200.0)), "it stays under the pointer");
 
-    // A drop above the inspector inserts before it, then the bottom of the left stack appends.
+    // A drop above Adjustments inserts before it, then the bottom of the left stack appends.
     drag(&mut cx, gpui::point(px(1200.0), px(300.0)));
     assert_eq!(place(&mut cx), Place::Docked(Side::Right));
     let card = |cx: &mut VisualTestContext, selector| cx.debug_bounds(selector).unwrap();
     let docked = card(&mut cx, "panel-masks");
-    assert!(docked.bottom() < card(&mut cx, "panel-inspector").top());
+    assert!(docked.bottom() < card(&mut cx, "panel-adjustments").top());
     drag(&mut cx, gpui::point(px(700.0), px(300.0)));
     assert_eq!(card(&mut cx, "panel-masks").size, docked.size);
     drag(&mut cx, gpui::point(px(1200.0), px(300.0)));
@@ -425,7 +425,7 @@ fn new_panel_creates_independent_blank_panels() {
 fn an_empty_host_accepts_a_grip_drop_and_reflows_on_collapse_and_close() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    click(&mut cx, "inspector-close");
+    click(&mut cx, "adjustments-close");
     let photo = cx.debug_bounds("photo").unwrap();
     let drag = |cx: &mut VisualTestContext, selector, x, y| {
         let from = cx.debug_bounds(selector).unwrap().center();
@@ -495,7 +495,7 @@ fn cancelling_a_panel_transfer_leaves_the_stack_intact() {
     let initial = cx.debug_bounds("panel-masks").unwrap();
     let pin = cx.debug_bounds("masks-pin").unwrap();
     let from = cx.debug_bounds("masks-handle").unwrap().center();
-    let to = cx.debug_bounds("panel-inspector").unwrap().center();
+    let to = cx.debug_bounds("panel-adjustments").unwrap().center();
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();

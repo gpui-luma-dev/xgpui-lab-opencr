@@ -19,8 +19,8 @@ pub const PRESETS_BAR: f32 = 44.0;
 pub const TRAY: f32 = 132.0;
 /// The height kept under the photo for the toolbar.
 const TOOLBAR_ROW: f32 = 44.0;
-/// Minimum inspector height before a stack starts scrolling.
-const INSPECTOR_MIN: f32 = 200.0;
+/// Minimum height of the Adjustments panel before a stack starts scrolling.
+const ADJUSTMENTS_MIN: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PanelId {
@@ -33,7 +33,7 @@ pub enum PanelId {
     Histogram,
     Sensitivity,
     LevelsCurves,
-    Inspector,
+    Adjustments,
     Blank(usize),
 }
 
@@ -48,9 +48,9 @@ impl PanelId {
         Self::Histogram,
         Self::Sensitivity,
         Self::LevelsCurves,
-        Self::Inspector,
+        Self::Adjustments,
     ];
-    const STARTING: [Self; 3] = [Self::Masks, Self::Loupe, Self::Inspector];
+    const STARTING: [Self; 3] = [Self::Masks, Self::Loupe, Self::Adjustments];
 
     pub fn key(self) -> String {
         match self {
@@ -63,7 +63,7 @@ impl PanelId {
             Self::Histogram => "histogram".into(),
             Self::Sensitivity => "sensitivity".into(),
             Self::LevelsCurves => "levels-curves".into(),
-            Self::Inspector => "inspector".into(),
+            Self::Adjustments => "adjustments".into(),
             Self::Blank(n) => format!("blank-{n}"),
         }
     }
@@ -79,7 +79,7 @@ impl PanelId {
             Self::Histogram => "Histogram".into(),
             Self::Sensitivity => "Sensitivity".into(),
             Self::LevelsCurves => "Levels & Curves".into(),
-            Self::Inspector => "Inspector".into(),
+            Self::Adjustments => "Adjustments".into(),
             Self::Blank(n) => format!("Panel {n}"),
         }
     }
@@ -95,7 +95,7 @@ impl PanelId {
     fn home_side(self) -> Option<Side> {
         match self {
             Self::Masks | Self::Loupe | Self::Presets | Self::History | Self::OriginalImage => Some(Side::Left),
-            Self::Filters | Self::Histogram | Self::Sensitivity | Self::LevelsCurves | Self::Inspector => {
+            Self::Filters | Self::Histogram | Self::Sensitivity | Self::LevelsCurves | Self::Adjustments => {
                 Some(Side::Right)
             }
             Self::Blank(_) => None,
@@ -110,13 +110,13 @@ impl PanelId {
         Place::Float { at, width: self.width(), height: self.height() }
     }
 
-    /// The height outside a dock. The inspector docked takes what its side has left.
+    /// The height outside a dock. When docked, Adjustments fills the remaining space.
     fn height(self) -> f32 {
         match self {
             Self::Masks | Self::Filters | Self::Presets | Self::History | Self::OriginalImage | Self::Blank(_) => 240.0,
             Self::Histogram | Self::Sensitivity => 160.0,
             Self::Loupe | Self::LevelsCurves => 300.0,
-            Self::Inspector => 560.0,
+            Self::Adjustments => 560.0,
         }
     }
 }
@@ -402,8 +402,8 @@ impl Layout {
             let height = |id: PanelId| {
                 if self.panel(id).collapsed {
                     HEADER
-                } else if id == PanelId::Inspector {
-                    INSPECTOR_MIN
+                } else if id == PanelId::Adjustments {
+                    ADJUSTMENTS_MIN
                 } else {
                     id.height()
                 }
@@ -412,7 +412,7 @@ impl Layout {
             let mut y = GAP;
             for id in rows {
                 let mut tall = height(id);
-                if id == PanelId::Inspector && !self.panel(id).collapsed {
+                if id == PanelId::Adjustments && !self.panel(id).collapsed {
                     tall += (area[1] - needed).max(0.0);
                 }
                 panels.push((id, Rect { x, y, width: column - 2.0 * GAP, height: tall }));
@@ -460,21 +460,21 @@ mod tests {
     #[test]
     fn the_starting_panels_fit_their_columns() {
         let layout = Layout::default();
-        let [masks, inspector] = [PanelId::Masks, PanelId::Inspector].map(|id| rect(&layout, id));
-        assert!(masks.x + masks.width <= LEFT_COLUMN && inspector.x >= AREA[0] - RIGHT_COLUMN);
-        assert_eq!((masks.x, inspector.height), (16.0, 818.0));
+        let [masks, adjustments] = [PanelId::Masks, PanelId::Adjustments].map(|id| rect(&layout, id));
+        assert!(masks.x + masks.width <= LEFT_COLUMN && adjustments.x >= AREA[0] - RIGHT_COLUMN);
+        assert_eq!((masks.x, adjustments.height), (16.0, 818.0));
     }
 
     #[test]
-    fn docked_panels_stack_and_the_inspector_takes_the_rest() {
+    fn docked_panels_stack_and_adjustments_fills_the_rest() {
         let mut layout = Layout::default();
         for id in PanelId::STARTING {
             layout.dock(id, Side::Left);
         }
-        let [masks, loupe, inspector] = PanelId::STARTING.map(|id| rect(&layout, id));
-        assert_eq!((masks.y, loupe.y, inspector.y), (16.0, 272.0, 588.0));
-        assert_eq!(inspector.height, 246.0);
-        assert_eq!(layout.rect(PanelId::Inspector, [1400.0, 300.0]).unwrap().height, INSPECTOR_MIN);
+        let [masks, loupe, adjustments] = PanelId::STARTING.map(|id| rect(&layout, id));
+        assert_eq!((masks.y, loupe.y, adjustments.y), (16.0, 272.0, 588.0));
+        assert_eq!(adjustments.height, 246.0);
+        assert_eq!(layout.rect(PanelId::Adjustments, [1400.0, 300.0]).unwrap().height, ADJUSTMENTS_MIN);
     }
 
     #[test]
@@ -503,8 +503,8 @@ mod tests {
     #[test]
     fn a_moved_panel_keeps_its_size() {
         let mut layout = Layout::default();
-        layout.move_to(PanelId::Inspector, [500.0, 200.0], AREA);
-        let moved = rect(&layout, PanelId::Inspector);
+        layout.move_to(PanelId::Adjustments, [500.0, 200.0], AREA);
+        let moved = rect(&layout, PanelId::Adjustments);
         assert_eq!((moved.x, moved.y, moved.height), (500.0, 200.0, 818.0));
     }
 
@@ -535,17 +535,17 @@ mod tests {
     fn a_moved_panel_and_toolbar_keep_to_their_edges_when_the_window_grows() {
         let wide = [2400.0, 1250.0];
         let mut layout = Layout::default();
-        layout.move_to(PanelId::Inspector, [1080.0, 16.0], AREA);
+        layout.move_to(PanelId::Adjustments, [1080.0, 16.0], AREA);
         layout.move_to(PanelId::Masks, [20.0, 30.0], AREA);
         layout.move_toolbar([600.0, 800.0], [220.0, 40.0], AREA);
 
-        let inspector = layout.rect(PanelId::Inspector, wide).unwrap();
-        assert_eq!((inspector.x, inspector.y), (2080.0, 16.0), "as far from the right edge as before");
+        let adjustments = layout.rect(PanelId::Adjustments, wide).unwrap();
+        assert_eq!((adjustments.x, adjustments.y), (2080.0, 16.0), "as far from the right edge as before");
         let masks = layout.rect(PanelId::Masks, wide).unwrap();
         assert_eq!((masks.x, masks.y), (20.0, 30.0));
         assert_eq!(layout.toolbar([0.0, 0.0], [220.0, 40.0], wide)[1], 1200.0, "as far from the bottom");
         // Back at the first size, everything is where it was put.
-        assert_eq!(rect(&layout, PanelId::Inspector).x, 1080.0);
+        assert_eq!(rect(&layout, PanelId::Adjustments).x, 1080.0);
         assert_eq!(layout.toolbar([0.0, 0.0], [220.0, 40.0], AREA), [600.0, 800.0]);
     }
 
