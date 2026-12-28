@@ -11,7 +11,7 @@ use gpui::{KeyBinding, Menu, MenuItem};
 use opencr_core::assets::Assets;
 use opencr_core::{Open, Quit, quit};
 
-const USAGE: &str = "usage: bwlab [file.dng]";
+const USAGE: &str = "usage: bwlab [file.dng | file.jpg | file.jpeg]";
 
 /// The file to open, if any.
 fn parse(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Option<PathBuf>, String> {
@@ -71,6 +71,7 @@ mod tests {
         for (args, expected) in [
             (vec![], Some(None)),
             (vec!["a.dng"], Some(Some(PathBuf::from("a.dng")))),
+            (vec!["a.JPG"], Some(Some(PathBuf::from("a.JPG")))),
             (vec!["a.dng", "b.dng"], None),
             (vec!["--render"], None),
         ] {

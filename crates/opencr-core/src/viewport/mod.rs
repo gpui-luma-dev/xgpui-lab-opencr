@@ -28,6 +28,7 @@ use crate::engine::{
 use crate::theme::LookExt;
 
 mod camera;
+mod jpeg;
 mod crop;
 
 pub use camera::Camera;
@@ -49,7 +50,14 @@ pub enum ViewportEvent {
     Picked(Probe),
 }
 
+enum Photo {
+    Raw(Box<RawFrame>),
+    Jpeg(jpeg::Jpeg),
+}
+
 pub struct Viewport {
+    allow_jpeg: bool,
+    jpeg: Option<jpeg::Jpeg>,
     look: Arc<Look>,
     develop: Option<Develop>,
     presenter: Presenter,
@@ -110,6 +118,8 @@ impl Viewport {
     pub fn new(look: Arc<Look>) -> Self {
         Self {
             look,
+            allow_jpeg: false,
+            jpeg: None,
             develop: None,
             presenter: Presenter::default(),
             surface: Arc::default(),
@@ -491,18 +501,37 @@ impl Viewport {
         &self.state
     }
 
-    /// Decode on the background executor, then upload and demosaic on this thread.
+    /// Enable display of finished JPEG photos in workspaces without raw editing controls.
+    pub fn with_jpeg_support(mut self) -> Self {
+        self.allow_jpeg = true;
+        self
+    }
+
+    /// Decode on the background executor, then install the photo on this thread.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
         self.state = State::Loading(name.clone());
         self.render_error = None;
         self.file_name = Some(name.clone());
         cx.notify();
+        let is_jpeg = self.allow_jpeg
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { decode::decode(&path) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if is_jpeg {
+                        jpeg::Jpeg::open(&path).map(Photo::Jpeg)
+                    } else {
+                        decode::decode(&path).map(Box::new).map(Photo::Raw)
+                    }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.task = None;
-                match result.and_then(|frame| this.install(frame)) {
+                match result.and_then(|frame| this.install(frame, cx)) {
                     Ok(()) => {
                         this.render_frame(cx);
                         this.request_histogram(cx);
@@ -517,20 +546,39 @@ impl Viewport {
         }));
     }
 
-    fn install(&mut self, frame: RawFrame) -> anyhow::Result<()> {
-        if self.develop.is_none() {
-            self.develop = Some(Develop::new()?);
+    fn install(&mut self, photo: Photo, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let (size, label, jpeg) = match photo {
+            Photo::Raw(frame) => {
+                if self.develop.is_none() {
+                    self.develop = Some(Develop::new()?);
+                }
+                let develop = self.develop.as_mut().expect("created above");
+                develop.load(&frame)?;
+                if std::env::var("OPENCR_DEMOSAIC").is_ok_and(|method| method.eq_ignore_ascii_case("bilinear")) {
+                    develop.set_demosaic(DemosaicMethod::Bilinear)?;
+                }
+                self.file_orientation = develop.orientation();
+                self.as_shot = develop.as_shot_white();
+                (develop.image_size().expect("loaded above"), frame.label.into(), None)
+            }
+            Photo::Jpeg(jpeg) => {
+                self.histogram_task = None;
+                self.histogram_stale = false;
+                self.histogram = None;
+                self.surface.lock().unwrap_or_else(|error| error.into_inner()).take();
+                self.retry.store(false, Ordering::Release);
+                self.presenter = Presenter::default();
+                self.develop = None;
+                self.file_orientation = Orientation::default();
+                self.as_shot = None;
+                (jpeg.size, "JPEG".into(), Some(jpeg))
+            }
+        };
+        if let Some(previous) = self.jpeg.take() {
+            cx.drop_image(previous.image, None);
         }
-        let develop = self.develop.as_mut().expect("created above");
-        develop.load(&frame)?;
-        // A comparison aid: `OPENCR_DEMOSAIC=bilinear opencr file.dng` shows the simpler method.
-        if std::env::var("OPENCR_DEMOSAIC").is_ok_and(|method| method.eq_ignore_ascii_case("bilinear")) {
-            develop.set_demosaic(DemosaicMethod::Bilinear)?;
-        }
-        let size = develop.image_size().expect("loaded above");
+        self.jpeg = jpeg;
         self.source = size;
-        self.file_orientation = develop.orientation();
-        self.as_shot = develop.as_shot_white();
         self.adjust = self.file_adjustments();
         self.preview = None;
         self.show_original = false;
@@ -542,7 +590,7 @@ impl Viewport {
         self.image = Some(shown);
         self.camera = self.fit(shown);
         self.apply_denoise();
-        self.state = State::Ready { label: frame.label.clone().into(), size };
+        self.state = State::Ready { label, size };
         Ok(())
     }
 
@@ -695,10 +743,12 @@ impl EventEmitter<ViewportEvent> for Viewport {}
 impl Render for Viewport {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (entity, surface, retry) = (cx.entity(), self.surface.clone(), self.retry.clone());
+        let painting = entity.clone();
         let chrome = self.look.chrome();
         let crop = self.crop_bounds();
         let display = crate::color_status::describe(window.color_status());
         let message: Option<SharedString> = match &self.state {
+            State::Empty if self.allow_jpeg => Some("Open a DNG or JPEG with ⌘O or Open".into()),
             State::Empty => Some("Open a DNG with ⌘O or the folder button".into()),
             State::Loading(name) => Some(format!("Decoding {name}…").into()),
             State::Failed(error) => Some(error.clone()),
@@ -724,6 +774,23 @@ impl Render for Viewport {
                         entity.update(cx, |viewport, cx| viewport.set_bounds(bounds, scale, cx));
                     },
                     move |bounds, _, window, cx| {
+                        let viewport = painting.read(cx);
+                        if let Some(jpeg) = &viewport.jpeg {
+                            let origin = viewport.window_point([0.0, 0.0]).unwrap();
+                            let end = viewport.window_point([1.0, 1.0]).unwrap();
+                            let image_bounds = Bounds::from_corners(origin, end);
+                            if let Err(error) = window.paint_image(
+                                bounds,
+                                image_bounds,
+                                Default::default(),
+                                jpeg.image.clone(),
+                                0,
+                                false,
+                            ) {
+                                log::error!("painting JPEG: {error:#}");
+                            }
+                            return;
+                        }
                         let current = surface.lock().unwrap_or_else(|error| error.into_inner()).clone();
                         if let Some(current) = current {
                             current.paint(window, cx, bounds, Default::default());
