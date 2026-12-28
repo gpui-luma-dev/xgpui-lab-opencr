@@ -52,7 +52,8 @@ impl PanelId {
         Self::Levels,
         Self::Adjustments,
     ];
-    const STARTING: [Self; 3] = [Self::Masks, Self::Loupe, Self::Adjustments];
+    const STARTING: [Self; 5] =
+        [Self::OriginalImage, Self::Histogram, Self::ZoneSystem, Self::Levels, Self::Adjustments];
 
     pub fn key(self) -> String {
         match self {
@@ -98,13 +99,14 @@ impl PanelId {
     /// The column the panel starts in.
     fn home_side(self) -> Option<Side> {
         match self {
-            Self::Masks | Self::Loupe | Self::Presets | Self::History | Self::OriginalImage => Some(Side::Left),
-            Self::Filters
+            Self::Masks
+            | Self::Loupe
+            | Self::Presets
+            | Self::History
+            | Self::OriginalImage
             | Self::Histogram
-            | Self::ZoneSystem
-            | Self::Sensitivity
-            | Self::Levels
-            | Self::Adjustments => Some(Side::Right),
+            | Self::ZoneSystem => Some(Side::Left),
+            Self::Filters | Self::Sensitivity | Self::Levels | Self::Adjustments => Some(Side::Right),
             Self::Blank(_) => None,
         }
     }
@@ -248,6 +250,15 @@ impl Default for Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
+    pub fn with_masks_and_loupe() -> Self {
+        let mut layout = Self::default();
+        for id in PanelId::BUILT_INS {
+            layout.set_hidden(id, !matches!(id, PanelId::Masks | PanelId::Loupe | PanelId::Adjustments));
+        }
+        layout
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.panels.keys().copied()
     }
@@ -469,26 +480,28 @@ mod tests {
     #[test]
     fn the_starting_panels_fit_their_columns() {
         let layout = Layout::default();
-        let [masks, adjustments] = [PanelId::Masks, PanelId::Adjustments].map(|id| rect(&layout, id));
-        assert!(masks.x + masks.width <= LEFT_COLUMN && adjustments.x >= AREA[0] - RIGHT_COLUMN);
-        assert_eq!((masks.x, adjustments.height), (16.0, 818.0));
+        use PanelId::*;
+        assert_eq!(layout.members(Some(Side::Left)).collect::<Vec<_>>(), [OriginalImage, Histogram, ZoneSystem]);
+        assert_eq!(layout.members(Some(Side::Right)).collect::<Vec<_>>(), [Levels, Adjustments]);
+        for id in PanelId::STARTING {
+            let panel = rect(&layout, id);
+            assert!(panel.height > HEADER && panel.y + panel.height <= AREA[1] - GAP);
+        }
     }
 
     #[test]
     fn docked_panels_stack_and_adjustments_fills_the_rest() {
-        let mut layout = Layout::default();
-        for id in PanelId::STARTING {
-            layout.dock(id, Side::Left);
-        }
-        let [masks, loupe, adjustments] = PanelId::STARTING.map(|id| rect(&layout, id));
-        assert_eq!((masks.y, loupe.y, adjustments.y), (16.0, 272.0, 588.0));
-        assert_eq!(adjustments.height, 246.0);
+        let layout = Layout::default();
+        let levels = rect(&layout, PanelId::Levels);
+        let adjustments = rect(&layout, PanelId::Adjustments);
+        assert_eq!(adjustments.y, levels.y + levels.height + GAP);
+        assert_eq!(adjustments.y + adjustments.height, AREA[1] - GAP);
         assert_eq!(layout.rect(PanelId::Adjustments, [1400.0, 300.0]).unwrap().height, ADJUSTMENTS_MIN);
     }
 
     #[test]
     fn a_pinned_panel_stays_put() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::with_masks_and_loupe();
         layout.toggle_pinned(PanelId::Masks);
         layout.dock(PanelId::Masks, Side::Right);
         layout.nudge(PanelId::Masks, [50.0, 50.0], AREA);
@@ -501,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_moved_panel_is_clamped_and_follows_a_shrinking_window() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::with_masks_and_loupe();
         layout.nudge(PanelId::Loupe, [5000.0, 5000.0], AREA);
         inside(&layout, AREA);
         inside(&layout, [600.0, 300.0]);
@@ -511,7 +524,7 @@ mod tests {
 
     #[test]
     fn a_moved_panel_keeps_its_size() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::with_masks_and_loupe();
         layout.move_to(PanelId::Adjustments, [500.0, 200.0], AREA);
         let moved = rect(&layout, PanelId::Adjustments);
         assert_eq!((moved.x, moved.y, moved.height), (500.0, 200.0, 818.0));
@@ -519,7 +532,7 @@ mod tests {
 
     #[test]
     fn the_toolbar_follows_its_home_until_moved_and_stays_inside() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::with_masks_and_loupe();
         let size = [200.0, 34.0];
         assert_eq!(layout.toolbar([500.0, 600.0], size, AREA), [500.0, 600.0]);
         layout.move_toolbar([40.0, 50.0], size, AREA);
@@ -530,7 +543,7 @@ mod tests {
 
     #[test]
     fn closing_collapsing_and_raising() {
-        let mut layout = Layout::default();
+        let mut layout = Layout::with_masks_and_loupe();
         layout.float(PanelId::Masks, AREA);
         layout.set_hidden(PanelId::Masks, true);
         layout.set_hidden(PanelId::Loupe, true);
@@ -543,7 +556,7 @@ mod tests {
     #[test]
     fn a_moved_panel_and_toolbar_keep_to_their_edges_when_the_window_grows() {
         let wide = [2400.0, 1250.0];
-        let mut layout = Layout::default();
+        let mut layout = Layout::with_masks_and_loupe();
         layout.move_to(PanelId::Adjustments, [1080.0, 16.0], AREA);
         layout.move_to(PanelId::Masks, [20.0, 30.0], AREA);
         layout.move_toolbar([600.0, 800.0], [220.0, 40.0], AREA);

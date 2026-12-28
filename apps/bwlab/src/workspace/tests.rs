@@ -21,6 +21,17 @@ fn start() -> (TestAppContext, WindowHandle<Workspace>) {
     (app, window)
 }
 
+/// A short stack with room to exercise docking and reordering.
+fn start_with_masks_and_loupe() -> (TestAppContext, WindowHandle<Workspace>) {
+    let (mut app, window) = start();
+    window
+        .update(&mut app, |this, _, cx| {
+            this.change(cx, |layout| *layout = Layout::with_masks_and_loupe());
+        })
+        .unwrap();
+    (app, window)
+}
+
 /// The window, drawn at a fixed size.
 fn visual(app: &TestAppContext, window: WindowHandle<Workspace>) -> VisualTestContext {
     let cx = VisualTestContext::from_window(window.into(), app);
@@ -37,7 +48,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 #[test]
 fn the_panel_buttons_and_arrow_keys_change_the_layout() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let layout = |cx: &mut VisualTestContext| window.update(cx, |this, _, _| this.layout.clone()).unwrap();
 
@@ -134,7 +145,7 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
 
 #[test]
 fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     window
         .update(&mut cx, |this, _, cx| {
@@ -193,7 +204,7 @@ fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
 
 #[test]
 fn shift_tab_preserves_the_image_and_restores_the_work_panels() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     window
         .update(&mut cx, |this, _, cx| {
@@ -261,7 +272,7 @@ fn the_presets_tray_fits_its_list() {
 
 #[test]
 fn a_dragged_panel_lands_where_it_is_let_go() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let place =
         |cx: &mut VisualTestContext| window.update(cx, |this, _, _| this.layout.panel(PanelId::Masks).place).unwrap();
@@ -321,7 +332,7 @@ fn a_dragged_panel_lands_where_it_is_let_go() {
 
 #[test]
 fn the_menus_dock_hide_and_reset_panels() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     window
         .update(&mut app.clone(), |this, _, cx| {
             this.panel_command(PanelId::Loupe, "right", cx);
@@ -339,7 +350,7 @@ fn the_menus_dock_hide_and_reset_panels() {
 // The test window can't show that it covers the screen, so this checks only what is drawn.
 #[test]
 fn f_shows_the_photo_alone_and_escape_goes_back() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let press = |cx: &mut VisualTestContext, key| {
         cx.simulate_keystrokes(key);
@@ -361,7 +372,7 @@ fn f_shows_the_photo_alone_and_escape_goes_back() {
 
 #[test]
 fn keys_still_work_after_the_focused_control_goes_away() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let press = |cx: &mut VisualTestContext, key: &str| {
         cx.simulate_keystrokes(key);
@@ -377,7 +388,7 @@ fn keys_still_work_after_the_focused_control_goes_away() {
 
 #[test]
 fn the_collapse_arrow_turns_with_its_panel() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     for collapsed in [true, false] {
         click(&mut cx, "masks-collapse");
@@ -388,7 +399,7 @@ fn the_collapse_arrow_turns_with_its_panel() {
 
 #[test]
 fn new_panel_creates_independent_blank_panels() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     click(&mut cx, "masks-collapse");
 
@@ -423,7 +434,7 @@ fn new_panel_creates_independent_blank_panels() {
 
 #[test]
 fn an_empty_host_accepts_a_grip_drop_and_reflows_on_collapse_and_close() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     click(&mut cx, "adjustments-close");
     let photo = cx.debug_bounds("photo").unwrap();
@@ -492,26 +503,26 @@ fn a_long_host_scrolls_and_a_scrolled_panel_detaches_at_the_pointer() {
 fn cancelling_a_panel_transfer_leaves_the_stack_intact() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    let initial = cx.debug_bounds("panel-masks").unwrap();
-    let pin = cx.debug_bounds("masks-pin").unwrap();
-    let from = cx.debug_bounds("masks-handle").unwrap().center();
+    let initial = cx.debug_bounds("panel-original-image").unwrap();
+    let pin = cx.debug_bounds("original-image-pin").unwrap();
+    let from = cx.debug_bounds("original-image-handle").unwrap().center();
     let to = cx.debug_bounds("panel-adjustments").unwrap().center();
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    let moved = cx.debug_bounds("panel-masks").unwrap();
+    let moved = cx.debug_bounds("panel-original-image").unwrap();
     assert_eq!(moved.origin, initial.origin + (to - from));
     assert_eq!(moved.size, initial.size);
-    assert_eq!(cx.debug_bounds("masks-pin").unwrap().origin, pin.origin + (to - from));
+    assert_eq!(cx.debug_bounds("original-image-pin").unwrap().origin, pin.origin + (to - from));
     let middle = gpui::point(px(640.0), px(270.0));
     cx.simulate_mouse_move(middle, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("panel-masks").unwrap().origin, initial.origin + (middle - from));
+    assert_eq!(cx.debug_bounds("panel-original-image").unwrap().origin, initial.origin + (middle - from));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("panel-masks").unwrap(), initial);
+    assert_eq!(cx.debug_bounds("panel-original-image").unwrap(), initial);
     window
         .update(&mut cx, |this, _, _| {
             assert!(this.dragging_panel.is_none());
@@ -549,14 +560,17 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
     let photo = cx.debug_bounds("photo").unwrap();
+    for panel in ["panel-original-image", "panel-histogram", "panel-zone-system", "panel-levels", "panel-adjustments"] {
+        let bounds = cx.debug_bounds(panel).unwrap();
+        assert!(bounds.size.height > px(HEADER) && bounds.bottom() <= px(900.), "{panel} {bounds:?}");
+    }
     for (item, panel) in [
         ("menu-row-filters", "panel-filters"),
         ("menu-row-presets", "panel-presets"),
         ("menu-row-history", "panel-history"),
-        ("menu-row-original-image", "panel-original-image"),
-        ("menu-row-histogram", "panel-histogram"),
+        ("menu-row-masks", "panel-masks"),
+        ("menu-row-loupe", "panel-loupe"),
         ("menu-row-sensitivity", "panel-sensitivity"),
-        ("menu-row-levels", "panel-levels"),
     ] {
         assert!(cx.debug_bounds(panel).is_none());
         click(&mut cx, "panels");
@@ -578,9 +592,7 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
 fn histogram_plot_follows_panel_visibility() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    assert!(cx.debug_bounds("histogram-plot").is_none());
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-histogram");
+
     let plot = cx.debug_bounds("histogram-plot").unwrap();
     assert!(plot.size.height >= px(90.0));
     click(&mut cx, "histogram-collapse");
@@ -605,12 +617,9 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
             .unwrap()
     };
     let photo = cx.debug_bounds("photo").unwrap();
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-zone-system");
     assert_eq!(state(&mut cx), (Channel::Luma, Default::default(), true));
     window
         .update(&mut cx, |this, _, cx| {
-            this.panel_command(PanelId::ZoneSystem, "left", cx);
             if let Some(path) = std::env::var_os("OPENCR_JPEG") {
                 this.open_path(path.into(), cx);
             }
@@ -648,8 +657,6 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
     click(&mut cx, "zone-4");
     picks.toggle(4);
     assert_eq!(state(&mut cx), (Channel::Luma, picks, true));
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-histogram");
     assert!(cx.debug_bounds("histogram-plot").is_some());
     assert!(cx.debug_bounds("zone-plot").is_some());
     if let Some(cached) = cached {
@@ -663,8 +670,6 @@ fn original_image_panel_fits_the_color_photo_without_moving_the_work_surface() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
     let photo = cx.debug_bounds("photo").unwrap();
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-original-image");
     assert!(cx.debug_bounds("original-thumbnail").is_none());
     if let Some(path) = std::env::var_os("OPENCR_JPEG") {
         window.update(&mut cx, |this, _, cx| this.open_path(path.into(), cx)).unwrap();
@@ -763,10 +768,6 @@ fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
         .unwrap();
     cx.run_until_parked();
     let photo = cx.debug_bounds("photo").unwrap();
-    // Avoid the closing menu covering the left handles during its fade.
-    window.update(&mut cx, |this, _, cx| this.panels_command("levels", cx)).unwrap();
-    cx.update(|window, app| window.simulate_next_frame(app));
-    cx.run_until_parked();
     let graph = cx.debug_bounds("levels-graph").unwrap();
     let state = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
     assert!(graph.size.width > px(210.) && graph.size.height > px(210.), "{graph:?}");
