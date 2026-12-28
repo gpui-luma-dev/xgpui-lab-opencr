@@ -5,8 +5,7 @@ use xgpui_luma::controls::listbox::{
     ListBoxAxis, ListBoxControl, ListBoxDragDrop, ListBoxDragDropBinding, ListBoxDropProposal, ListBoxSnapshot,
     ListBoxState, SelectionMode,
 };
-use xgpui_luma::infra::drag_drop::{resolve_drag_preview, sdk_drag_preview};
-use xgpui_luma_look_radix::SemanticRole;
+use xgpui_luma_look_radix::{Look, listbox_surface_template};
 
 use super::{TOP_BAR, Workspace};
 use crate::layout::{GAP, LEFT_COLUMN, Layout, PanelId, RIGHT_COLUMN, Rect, Side};
@@ -52,6 +51,11 @@ impl Host {
     }
 }
 
+fn panel_drag_look(look: &Look) -> xgpui_luma::controls::listbox::ListBoxDragLook {
+    // ListBox renders a tooltip-sized label and reads its width and padding from the look.
+    listbox_surface_template(look).drag_look()
+}
+
 impl Workspace {
     fn drop_panel(&mut self, proposal: ListBoxDropProposal<PanelId>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&id) = proposal.keys().first() else { return };
@@ -82,13 +86,13 @@ impl Workspace {
         let geometry = self.layout.arrange(self.area).into_iter().collect::<std::collections::BTreeMap<_, _>>();
         let mut layers = Vec::new();
         let mut floats = Vec::new();
-        let accent = self.look.resolve_role(SemanticRole::Focus).hsla();
-        let preview = resolve_drag_preview(&sdk_drag_preview());
+        let drag = panel_drag_look(&self.look);
+        let accent = drag.marker_color;
         for index in 0..self.hosts.len() {
             let host = &mut self.hosts[index];
             let side = host.side;
             let parts = host.list.render_parts();
-            let binding = parts.drag_drop.unwrap().preview_style(preview.clone());
+            let binding = parts.drag_drop.unwrap().preview_style(drag.preview.clone());
             let keys = parts.state.snapshot().items().to_vec();
             let Some(side) = side else {
                 for id in keys {
@@ -143,7 +147,11 @@ impl Workspace {
                             .right_0()
                             .h(px((rect.height + GAP) / 2.0))
                             .border_color(accent.opacity(0.0))
-                            .when_else(after, |z| z.bottom_0().border_b_2(), |z| z.top_0().border_t_2());
+                            .when_else(
+                                after,
+                                |z| z.bottom_0().border_b(px(drag.marker_width)),
+                                |z| z.top_0().border_t(px(drag.marker_width)),
+                            );
                         row = row.child(binding.highlight(binding.bind_target(zone, before, cx), accent));
                     }
                 }
@@ -156,7 +164,7 @@ impl Workspace {
                     .id(SharedString::from(format!("{name}-end")))
                     .flex_1()
                     .w_full()
-                    .border_t_2()
+                    .border_t(px(drag.marker_width))
                     .border_color(accent.opacity(0.0));
                 stack = stack.child(binding.highlight(binding.bind_target(tail, None, cx), accent));
                 surface = binding.bind_target(surface, keys.first().copied(), cx);
@@ -171,6 +179,27 @@ impl Workspace {
         } else {
             layers.extend(floats);
             layers
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xgpui_luma::{style::PartRead, theme::ThemeMode};
+
+    #[test]
+    fn panel_drag_label_has_room_and_contrast_in_both_modes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = crate::workspace::style::look(mode);
+            let drag = panel_drag_look(&look);
+            let root = drag.preview.root();
+            assert!(root.number("max_width") >= 120.0, "label width {}", root.number("max_width"));
+            assert!(root.number("padding_x") > 0.0 && root.number("padding_y") > 0.0);
+            let bg = root.color("background");
+            let fg = root.color("foreground");
+            assert!(bg.a >= 0.95 && fg.a >= 0.95);
+            assert!((fg.l - bg.l).abs() > 0.5);
         }
     }
 }
