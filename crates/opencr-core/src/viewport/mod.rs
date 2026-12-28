@@ -33,6 +33,7 @@ mod jpeg;
 mod original;
 mod jpeg_preview;
 mod jpeg_mips;
+mod jpeg_tones;
 mod crop;
 
 pub use camera::Camera;

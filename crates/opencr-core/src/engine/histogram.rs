@@ -35,7 +35,11 @@ impl Zones {
 
 /// Match GPUI's grayscale sprite shader, which weights the encoded JPEG channels.
 pub(crate) fn jpeg_gray(r: usize, g: usize, b: usize) -> usize {
-    (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32).round() as usize
+    jpeg_gray_f32(r as f32, g as f32, b as f32).round() as usize
+}
+
+pub(crate) fn jpeg_gray_f32(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Weight in linear light, then encode for the same display axis as the GPU histogram.

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use gpui::{Context, RenderImage, Task};
 use image::{Frame, Rgba, RgbaImage};
 use crate::engine::histogram::{BINS, Zones, jpeg_gray, luma_bin};
+use super::jpeg_tones::{Tones, preview_size};
 use super::{Camera, Viewport, jpeg_mips::Mips};
 use crate::engine::levels::Levels;
 
@@ -14,7 +15,7 @@ pub(super) struct Preview {
     pub(super) overview: Option<Arc<RenderImage>>,
     pub(super) mips: Arc<Mips>,
     requested: Option<Request>,
-    tones: Option<Vec<u16>>,
+    tones: Option<Tones>,
     task: Option<Task<()>>,
 }
 
@@ -166,28 +167,19 @@ impl Request {
             && self == Self { levels: self.levels, ..other }
     }
 
-    fn render(self, bgra: &[u8], [width, height]: [u32; 2], cache: &mut Option<Vec<u16>>, mips: &Mips) -> RgbaImage {
-        // Cap the texture independently of the source resolution and Retina scale.
-        let [vw, vh] = self.extent;
-        let scale = (1920.0 / vw.max(vh) as f32).min(1.0);
-        let [w, h] = self.extent.map(|n| (n as f32 * scale).round().max(1.0) as u32);
+    fn render(self, bgra: &[u8], [width, height]: [u32; 2], cache: &mut Option<Tones>, mips: &Mips) -> RgbaImage {
         let adjusted = self.levels != Levels::default();
+        let [w, h] = preview_size(self.extent, adjusted);
         let mut pixels = RgbaImage::new(w, h);
         if adjusted {
-            // Reuse the visible grayscale samples throughout a drag. 256 marks the surround.
             let tones = cache.get_or_insert_with(|| {
-                let mut tones = vec![256; (w * h) as usize];
-                self.sample((bgra, mips), [width, height], [w, h], 1, |x, y, bin| {
-                    tones[(y * w + x) as usize] = bin as u16
-                });
-                tones
+                Tones::sample(bgra, [width, height], self.camera, self.extent, [w, h], self.grayscale)
             });
-            let table = self.levels.table();
-            for (i, (&bin, pixel)) in tones.iter().zip(pixels.chunks_exact_mut(4)).enumerate() {
-                if bin == 256 {
+            let table = Tones::table(self.levels);
+            for (i, (tone, pixel)) in tones.iter().zip(pixels.chunks_exact_mut(4)).enumerate() {
+                let Some(gray) = tone.map(|index| table[index]) else {
                     continue;
-                }
-                let gray = table[bin as usize];
+                };
                 if self.zones.bits() != 0
                     && (i as u32 % w + i as u32 / w).is_multiple_of(12)
                     && self.zones.contains(gray as usize * Zones::COUNT / BINS)
@@ -199,7 +191,7 @@ impl Request {
                 }
             }
         } else {
-            self.sample((bgra, mips), [width, height], [w, h], 12, |x, y, bin| {
+            self.sample_stripes((bgra, mips), [width, height], [w, h], |x, y, bin| {
                 if self.zones.contains(bin * Zones::COUNT / BINS) {
                     pixels.put_pixel(x, y, Rgba([0, 0, 255, 210]));
                 }
@@ -208,12 +200,12 @@ impl Request {
         pixels
     }
 
-    fn sample(
+    fn sample_stripes(
         self,
         (bgra, mips): (&[u8], &Mips),
         [width, height]: [u32; 2],
         [w, h]: [u32; 2],
-        stride: u32,
+
         mut visit: impl FnMut(u32, u32, usize),
     ) {
         let [vw, vh] = self.extent;
@@ -228,6 +220,7 @@ impl Request {
                 continue;
             }
             // Without a curve, visit only stripe positions.
+            let stride = 12;
             let start = (stride - y % stride) % stride;
             for x in (start..w).step_by(stride as usize) {
                 let sx = cx + (x as f32 + 0.5 - w as f32 * 0.5) * step_x;
@@ -244,6 +237,30 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_preserves_one_pixel_detail_on_a_retina_viewport() {
+        let mut levels = Levels::default();
+        levels.move_to(crate::engine::levels::Handle::Shadows, 0.32);
+        let request = Request {
+            levels,
+            grayscale: true,
+            photo: gpui::ImageId(1),
+            camera: Camera { center: [2048., 2.], zoom: 1. },
+            extent: [4096, 4],
+            zones: Zones::default(),
+        };
+        let photo = RgbaImage::from_fn(4096, 4, |x, _| {
+            let v = if x % 2 == 0 { 64 } else { 192 };
+            Rgba([v, v, v, 255])
+        });
+        let frame = request.render(&photo, request.extent, &mut None, &Mips::default());
+        assert_eq!(frame.dimensions(), photo.dimensions());
+        let table = levels.table();
+        for (src, dst) in photo.pixels().zip(frame.pixels()) {
+            assert_eq!(dst[0], table[src[0] as usize]);
+        }
+    }
 
     #[test]
     fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
