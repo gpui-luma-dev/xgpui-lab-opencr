@@ -28,6 +28,11 @@ impl Zones {
         self.0 & (1 << zone) != 0
     }
 
+    /// The same equal-width zone mapping as the RAW display shader.
+    pub(crate) fn contains_bin(self, bin: usize) -> bool {
+        self.contains(bin * Self::COUNT / BINS)
+    }
+
     pub(crate) fn bits(self) -> u16 {
         self.0
     }
@@ -35,7 +40,11 @@ impl Zones {
 
 /// Match GPUI's grayscale sprite shader, which weights the encoded JPEG channels.
 pub(crate) fn jpeg_gray(r: usize, g: usize, b: usize) -> usize {
-    (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32).round() as usize
+    jpeg_gray_f32(r as f32, g as f32, b as f32).round() as usize
+}
+
+pub(crate) fn jpeg_gray_f32(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Weight in linear light, then encode for the same display axis as the GPU histogram.
@@ -103,7 +112,12 @@ impl Histogram {
     /// The count a plot should scale to: the largest bin that is not an end bin. The end bins hold
     /// clipped pixels and would flatten everything else; a plot shows them cut off at the top.
     pub fn plot_peak(&self) -> u32 {
-        self.channels.iter().flat_map(|bins| bins[1..BINS - 1].iter().copied()).max().unwrap_or(0)
+        self.peak_for(&[0, 1, 2, 3])
+    }
+
+    /// All channels in one overlay share a scale. Exclude clipped black and white.
+    pub(crate) fn peak_for(&self, channels: &[usize]) -> u32 {
+        channels.iter().flat_map(|&i| &self.channels[i][1..BINS - 1]).copied().max().unwrap_or(0)
     }
 }
 

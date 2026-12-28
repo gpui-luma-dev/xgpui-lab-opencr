@@ -11,10 +11,15 @@ use crate::theme::LookExt;
 /// The Develop panel's histogram height.
 pub const HEIGHT: f32 = 96.0;
 
+/// Shared vertical scale for the histogram, zone graph and Levels background.
+pub(crate) fn plot_height(count: u32, peak: u32) -> f64 {
+    (f64::from(count) / f64::from(peak.max(1))).sqrt().min(1.)
+}
+
 /// A point on the plot: bin `bin` of a channel at height `count`, scaled by square root so that
 /// small populations stay visible next to a tall peak.
 fn plot_point(bounds: Bounds<Pixels>, bin: usize, count: u32, peak: u32) -> gpui::Point<Pixels> {
-    let height = (count as f32 / peak as f32).sqrt().min(1.0);
+    let height = plot_height(count, peak) as f32;
     point(
         bounds.origin.x + bounds.size.width * (bin as f32 / (BINS - 1) as f32),
         bounds.origin.y + bounds.size.height * (1.0 - height),
@@ -30,7 +35,6 @@ pub fn paint_channel(
     stroke: bool,
     window: &mut Window,
 ) {
-    let peak = peak.max(1);
     let mut path = if stroke {
         PathBuilder::stroke(px(1.0))
     } else {

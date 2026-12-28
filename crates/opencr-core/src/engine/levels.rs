@@ -1,0 +1,199 @@
+//! Monochrome levels in displayed (encoded) tones. The same curve drives the editor,
+//! JPEG preview, RAW display pass, and redistribution of cached histogram counts.
+use xgpui_curve::{
+    func::{FunctionalCurve, LutOptions},
+    geom::Point,
+};
+use super::histogram::{BINS, Histogram};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Levels {
+    black: f32,
+    white: f32,
+    middle: f32,
+    shadows: f32,
+    highlights: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Handle {
+    Black,
+    Shadows,
+    Middle,
+    Highlights,
+    White,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self { black: 0., white: 1., middle: 0.5, shadows: 0.25, highlights: 0.75 }
+    }
+}
+
+impl Levels {
+    pub fn point(self, handle: Handle) -> [f32; 2] {
+        let mid = self.black + (self.white - self.black) * self.middle;
+        match handle {
+            Handle::Black => [self.black, 0.],
+            Handle::Shadows => [(self.black + mid) * 0.5, self.shadows],
+            Handle::Middle => [mid, 0.5],
+            Handle::Highlights => [(self.white + mid) * 0.5, self.highlights],
+            Handle::White => [self.white, 1.],
+        }
+    }
+
+    pub fn move_to(&mut self, handle: Handle, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        match handle {
+            Handle::Black => self.black = value.clamp(0., self.white - 0.1),
+            Handle::White => self.white = value.clamp(self.black + 0.1, 1.),
+            Handle::Middle => self.middle = ((value - self.black) / (self.white - self.black)).clamp(0.1, 0.9),
+            Handle::Shadows => self.shadows = value.clamp(0., 0.5),
+            Handle::Highlights => self.highlights = value.clamp(0.5, 1.),
+        }
+    }
+
+    pub fn knots(self) -> [Point; 5] {
+        use Handle::*;
+        [Black, Shadows, Middle, Highlights, White].map(|handle| {
+            let [x, y] = self.point(handle);
+            Point::new(x.into(), y.into())
+        })
+    }
+
+    pub fn curve(self) -> FunctionalCurve {
+        FunctionalCurve::monotone(&self.knots()).expect("level constraints keep knots strictly ordered")
+    }
+
+    pub(crate) fn float_table(self) -> [f32; BINS] {
+        // Sample the full display range so moved black and white points clip the tails.
+        let mut lut = [0.; BINS];
+        self.curve()
+            .fill_lut_f32_with(&mut lut, LutOptions { domain: Some((0., 1.)), ..Default::default() })
+            .expect("finite normalized levels domain");
+        lut
+    }
+
+    pub fn table(self) -> [u8; BINS] {
+        self.float_table().map(|value| (value * (BINS - 1) as f32).round() as u8)
+    }
+
+    pub(crate) fn remap(self, input: &Histogram) -> Histogram {
+        // Treat each input bin as a unit interval centered on its tone. Walk the
+        // monotone display LUT once to find where each output bin ends in input space.
+        let lut = self.float_table().map(|tone| f64::from(tone) * (BINS - 1) as f64);
+        let mut cumulative = [0_u64; BINS + 1];
+        for (i, &count) in input.channels[3].iter().enumerate() {
+            cumulative[i + 1] = cumulative[i] + u64::from(count);
+        }
+
+        let mut output = [0; BINS];
+        let mut lo = 0;
+        let mut previous = 0;
+        for (i, count) in output[..BINS - 1].iter_mut().enumerate() {
+            let edge = i as f64 + 0.5;
+            // The final sample is white. Strict comparison keeps flat sections
+            // on a half-tone boundary in the upper bin, matching round().
+            while lut[lo + 1] < edge {
+                lo += 1;
+            }
+            let x = lo as f64 + (edge - lut[lo]) / (lut[lo + 1] - lut[lo]);
+            let bin = (x + 0.5) as usize;
+            let fraction = (x + 0.5).fract();
+            // Round cumulative counts so fractional contributions never lose pixels.
+            let through = cumulative[bin] + (fraction * f64::from(input.channels[3][bin])).round() as u64;
+            *count = (through - previous) as u32;
+            previous = through;
+        }
+        output[BINS - 1] = (cumulative[BINS] - previous) as u32;
+        Histogram { channels: [output; 4] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn levels_remap_does_not_comb_a_smooth_ramp() {
+        let input = Histogram { channels: [[1024; BINS]; 4] };
+        let mut levels = Levels::default();
+        levels.move_to(Handle::Shadows, 0.36);
+        levels.move_to(Handle::Highlights, 0.66);
+        let mapped = levels.remap(&input);
+        let bins = &mapped.channels[3];
+        let holes = bins.iter().filter(|&&n| n == 0).count();
+        assert_eq!(holes, 0);
+        // Reference a densely sampled ramp evaluated in the forward direction.
+        let lut = levels.float_table();
+        let mut reference = [0_u32; BINS];
+        for sample in 0..BINS * 1024 {
+            let x = ((sample as f64 + 0.5) / 1024. - 0.5).clamp(0., 255.);
+            let lo = x as usize;
+            let hi = (lo + 1).min(BINS - 1);
+            let tone = f64::from(lut[lo]) * (1. - x.fract()) + f64::from(lut[hi]) * x.fract();
+            reference[(tone * 255.).round() as usize] += 1;
+        }
+        assert!(bins.iter().zip(reference).all(|(&n, expected)| n.abs_diff(expected) <= 1));
+        assert_eq!(mapped.total(), input.total());
+    }
+
+    #[test]
+    fn levels_remap_preserves_clipping_and_real_gaps() {
+        let mut bins = [0; BINS];
+        bins[10] = 123;
+        bins[128] = 456;
+        bins[240] = 789;
+        let input = Histogram { channels: [bins; 4] };
+        let mut levels = Levels::default();
+        assert_eq!(levels.remap(&input), input);
+        levels.move_to(Handle::Black, 0.2);
+        levels.move_to(Handle::White, 0.8);
+        let mapped = levels.remap(&input);
+        for channel in mapped.channels {
+            assert_eq!(channel[0], 123);
+            assert_eq!(channel[255], 789);
+            assert_eq!(channel[126..132].iter().sum::<u32>(), 456);
+        }
+        assert_eq!(mapped.total(), input.total());
+    }
+
+    #[test]
+    fn neutral_is_exact_and_extreme_edits_preserve_order_and_counts() {
+        let mut levels = Levels::default();
+        assert_eq!(levels.table(), std::array::from_fn(|i| i as u8));
+        for (handle, value) in [
+            (Handle::Black, 0.2),
+            (Handle::White, 0.8),
+            (Handle::Middle, 0.7),
+            (Handle::Highlights, 1.),
+            (Handle::Shadows, 0.),
+            (Handle::Black, 1.),
+        ] {
+            levels.move_to(handle, value);
+            let table = levels.table();
+            assert!(table.windows(2).all(|pair| pair[0] <= pair[1]));
+            assert_eq!(table[50], 0);
+            assert_eq!(table[255], 255);
+            assert_eq!(levels.remap(&Histogram { channels: [[1; BINS]; 4] }).total(), 256);
+        }
+    }
+
+    #[test]
+    fn float_lut_holds_clipped_tails_and_retains_fractional_tones() {
+        let mut levels = Levels::default();
+        levels.move_to(Handle::Black, 0.2);
+        levels.move_to(Handle::White, 0.8);
+        levels.move_to(Handle::Middle, 0.65);
+        levels.move_to(Handle::Middle, f32::NAN);
+        let lut = levels.float_table();
+        assert!(lut[..51].iter().all(|&v| v == 0.));
+        assert!(lut[205..].iter().all(|&v| v == 1.));
+        assert!(lut.windows(2).all(|p| p[0] <= p[1]));
+        assert!((lut[128] * 255.).fract() > 0.001);
+        for (v, byte) in lut.into_iter().zip(levels.table()) {
+            assert!((v * 255. - f32::from(byte)).abs() <= 0.5);
+        }
+    }
+}

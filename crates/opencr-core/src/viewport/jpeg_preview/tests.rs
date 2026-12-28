@@ -1,0 +1,135 @@
+use super::*;
+use image::{Frame, Rgba, RgbaImage};
+
+#[test]
+fn levels_preserves_one_pixel_detail_on_a_retina_viewport() {
+    let mut levels = Levels::default();
+    levels.move_to(crate::engine::levels::Handle::Shadows, 0.32);
+    let request = Request {
+        levels,
+        grayscale: true,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [2048., 2.], zoom: 1. },
+        extent: [4096, 4],
+        zones: Zones::default(),
+    };
+    let photo = RgbaImage::from_fn(4096, 4, |x, _| {
+        let v = if x % 2 == 0 { 64 } else { 192 };
+        Rgba([v, v, v, 255])
+    });
+    let frame = request.render(&photo, request.extent, &mut None, &Mips::default());
+    assert_eq!(frame.dimensions(), photo.dimensions());
+    let table = levels.table();
+    for (src, dst) in photo.pixels().zip(frame.pixels()) {
+        assert_eq!(dst[0], table[src[0] as usize]);
+    }
+}
+
+#[test]
+fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
+    use gpui::AppContext;
+    use crate::viewport::{Photo, jpeg::Jpeg};
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.extent = [32, 32];
+            let pixels = RgbaImage::from_pixel(32, 32, Rgba([128, 128, 128, 255]));
+            let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
+            v.install(Photo::Jpeg(Jpeg { image, size: [32, 32] }), cx).unwrap();
+            let mut levels = Levels::default();
+            levels.move_to(crate::engine::levels::Handle::Black, 0.4);
+            v.set_levels(levels, cx);
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            assert!(v.jpeg_preview.frame.is_some());
+            let bounds = gpui::Bounds::new(Default::default(), gpui::size(gpui::px(32.), gpui::px(32.)));
+            v.scale = 1.;
+            v.camera.zoom *= 1.02;
+            v.render_frame(cx);
+            let (target, _) = v.jpeg_overlay(bounds).expect("zoom exposed the neutral image");
+            assert_eq!(target.center(), bounds.center());
+            assert_eq!(target.size.width, gpui::px(32. * 1.02));
+            v.camera.zoom /= 2.;
+            v.render_frame(cx);
+            let (target, _) = v.jpeg_overlay(bounds).unwrap();
+            assert_eq!(target.size.width, gpui::px(32. * 0.51));
+            let cover = v.jpeg_preview.overview().unwrap();
+            assert_eq!(cover.as_bytes(0).unwrap()[0], v.levels.table()[128]);
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            assert!(v.jpeg_preview.frame.is_some());
+            v.set_levels(Levels::default(), cx);
+            assert!(v.jpeg_preview.frame.is_none());
+            assert!(v.jpeg_preview.overview().is_none());
+        })
+    });
+}
+
+#[test]
+fn jpeg_stripes_follow_selected_tones_and_camera_without_marking_the_surround() {
+    let mut zones = Zones::default();
+    zones.toggle(4);
+    zones.toggle(6);
+    let mut request = Request {
+        levels: Levels::default(),
+        grayscale: true,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [18.0, 6.0], zoom: 1.0 },
+        extent: [60, 12],
+        zones,
+    };
+    let mut photo = RgbaImage::new(36, 12);
+    for (x, _, pixel) in photo.enumerate_pixels_mut() {
+        let v = [102, 128, 153][x as usize / 12];
+        *pixel = Rgba([v, v, v, 255]);
+    }
+    let mask = request.render(&photo, [36, 12], &mut None, &Mips::default());
+    let marked = |x, y| mask.get_pixel(x, y)[3] > 0;
+    assert!(!marked(0, 0) && !marked(48, 0));
+    assert!(marked(12, 0) && marked(36, 0) && !marked(24, 0));
+    assert!(marked(23, 1) && !marked(23, 0));
+    // Lifting the black point clips the first patch and moves it out of zone 4.
+    request.levels.move_to(crate::engine::levels::Handle::Black, 0.45);
+    let edited = request.render(&photo, [36, 12], &mut None, &Mips::default());
+    assert_eq!(edited.get_pixel(12, 0).0, [0, 0, 0, 255]);
+    assert_eq!(edited.get_pixel(0, 0)[3], 0);
+    assert_eq!(edited.get_pixel(25, 0)[0], request.levels.table()[128]);
+    request.levels = Levels::default();
+    request.camera.zoom = 6.0;
+    assert!(request.render(&photo, [36, 12], &mut None, &Mips::default()).pixels().all(|p| p[3] == 0));
+}
+
+#[test]
+fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
+    let mut levels = Levels::default();
+    levels.move_to(crate::engine::levels::Handle::Black, 0.1);
+    let original = Request {
+        levels,
+        grayscale: true,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [20., 10.], zoom: 1. },
+        extent: [40, 20],
+        zones: Zones::default(),
+    };
+    let mut edited = original;
+    edited.levels.move_to(crate::engine::levels::Handle::White, 0.8);
+    assert!(edited.same_samples(original) && edited.can_display(original));
+    edited.zones.toggle(4);
+    assert!(edited.same_samples(original) && !edited.can_display(original));
+    let zoomed = Request { camera: Camera { zoom: 2., ..original.camera }, ..original };
+    assert!(!zoomed.same_samples(original) && zoomed.can_display(original));
+    for next in [
+        Request { photo: gpui::ImageId(2), ..original },
+        Request { grayscale: false, ..original },
+        Request { levels: Levels::default(), ..original },
+    ] {
+        assert!(!next.same_samples(original) && !next.can_display(original));
+    }
+}

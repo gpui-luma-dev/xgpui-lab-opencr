@@ -5,12 +5,16 @@ use std::sync::Arc;
 use gpui::{Context, Task};
 
 use super::{State, Viewport};
-use crate::engine::histogram::Histogram;
+use crate::engine::{
+    histogram::{Histogram, Zones},
+    levels::{Handle, Levels},
+};
 
 #[derive(Default)]
 pub(super) struct Meter {
     hidden: bool,
     counts: Option<Arc<Histogram>>,
+    mapped: Option<Arc<Histogram>>,
     task: Option<Task<()>>,
     dirty: bool,
     // Same-photo edits can show intermediate results during a slider drag. Different photos cannot.
@@ -20,6 +24,7 @@ pub(super) struct Meter {
 impl Meter {
     pub(super) fn invalidate_photo(&mut self) {
         self.counts = None;
+        self.mapped = None;
         // A submitted GPU pass cannot be recalled. Keep its slot until it finishes and ignore its result.
         self.discard_result = self.task.is_some();
         self.dirty = true;
@@ -27,8 +32,60 @@ impl Meter {
 }
 
 impl Viewport {
+    pub fn set_zone_mask(&mut self, zones: Zones, cx: &mut Context<Self>) {
+        if self.zone_mask != zones {
+            self.zone_mask = zones;
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
+    /// Original view bypasses Levels in the JPEG, RAW and histogram paths.
+    pub(super) fn displayed_levels(&self) -> Levels {
+        if self.show_original {
+            Levels::default()
+        } else {
+            self.levels
+        }
+    }
+
     pub fn histogram(&self) -> Option<&Arc<Histogram>> {
+        self.histogram.mapped.as_ref().or(self.histogram.counts.as_ref())
+    }
+
+    /// Stable, pre-levels input for the graph behind the editable curve.
+    pub fn levels_input(&self) -> Option<&Arc<Histogram>> {
         self.histogram.counts.as_ref()
+    }
+
+    pub fn levels(&self) -> Levels {
+        self.levels
+    }
+
+    /// Apply one handle edit to the latest settings, including changes by other controls.
+    pub(crate) fn move_level(&mut self, handle: Handle, value: f32, cx: &mut Context<Self>) {
+        let mut levels = self.levels;
+        levels.move_to(handle, value);
+        self.set_levels(levels, cx);
+    }
+
+    pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
+        if self.has_image() && self.levels != levels {
+            self.levels = levels;
+            self.remap_histogram();
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
+    fn remap_histogram(&mut self) {
+        let levels = self.displayed_levels();
+        self.histogram.mapped = self
+            .histogram
+            .counts
+            .as_ref()
+            .filter(|_| levels != Levels::default())
+            .map(|input| Arc::new(levels.remap(input)));
     }
 
     /// Workspaces with a permanently visible plot need no visibility updates.
@@ -80,6 +137,7 @@ impl Viewport {
                 match result {
                     Ok(counts) => {
                         this.histogram.counts = Some(Arc::new(counts));
+                        this.remap_histogram();
                         if !this.histogram.hidden {
                             cx.notify();
                         }

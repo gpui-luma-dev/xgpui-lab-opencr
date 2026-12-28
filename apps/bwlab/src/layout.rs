@@ -33,7 +33,7 @@ pub enum PanelId {
     Histogram,
     ZoneSystem,
     Sensitivity,
-    LevelsCurves,
+    Levels,
     Adjustments,
     Blank(usize),
 }
@@ -49,7 +49,7 @@ impl PanelId {
         Self::Histogram,
         Self::ZoneSystem,
         Self::Sensitivity,
-        Self::LevelsCurves,
+        Self::Levels,
         Self::Adjustments,
     ];
     const STARTING: [Self; 3] = [Self::Masks, Self::Loupe, Self::Adjustments];
@@ -65,7 +65,7 @@ impl PanelId {
             Self::Histogram => "histogram".into(),
             Self::ZoneSystem => "zone-system".into(),
             Self::Sensitivity => "sensitivity".into(),
-            Self::LevelsCurves => "levels-curves".into(),
+            Self::Levels => "levels".into(),
             Self::Adjustments => "adjustments".into(),
             Self::Blank(n) => format!("blank-{n}"),
         }
@@ -82,7 +82,7 @@ impl PanelId {
             Self::Histogram => "Histogram".into(),
             Self::ZoneSystem => "Zone System".into(),
             Self::Sensitivity => "Sensitivity".into(),
-            Self::LevelsCurves => "Levels & Curves".into(),
+            Self::Levels => "Levels".into(),
             Self::Adjustments => "Adjustments".into(),
             Self::Blank(n) => format!("Panel {n}"),
         }
@@ -103,7 +103,7 @@ impl PanelId {
             | Self::Histogram
             | Self::ZoneSystem
             | Self::Sensitivity
-            | Self::LevelsCurves
+            | Self::Levels
             | Self::Adjustments => Some(Side::Right),
             Self::Blank(_) => None,
         }
@@ -123,7 +123,8 @@ impl PanelId {
             Self::Masks | Self::Filters | Self::Presets | Self::History | Self::OriginalImage | Self::Blank(_) => 240.0,
             Self::Histogram | Self::Sensitivity => 160.0,
             Self::ZoneSystem => 252.0,
-            Self::Loupe | Self::LevelsCurves => 300.0,
+            Self::Loupe => 300.0,
+            Self::Levels => 356.0,
             Self::Adjustments => 560.0,
         }
     }

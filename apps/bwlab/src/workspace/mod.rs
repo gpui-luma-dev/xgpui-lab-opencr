@@ -9,7 +9,6 @@ mod style;
 mod tests;
 mod toolbar;
 mod tray;
-mod zones;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +19,10 @@ use gpui::{
 };
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
-use opencr_core::viewport::Viewport;
+use opencr_core::{
+    tools::{LevelsEditor, ZoneSystem},
+    viewport::Viewport,
+};
 use xgpui_luma::focus::LumaFocusScopeExt;
 use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
@@ -82,7 +84,8 @@ pub(crate) struct Workspace {
     focus_scope: FocusHandle,
     viewport: Entity<Viewport>,
     controls: Controls,
-    zones: zones::ZoneSystem,
+    zones: Entity<ZoneSystem>,
+    levels: LevelsEditor,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -136,8 +139,14 @@ impl Workspace {
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
         let layout = Layout::default();
         let controls = Controls::new(&look, &layout, cx);
-        let zones = zones::ZoneSystem::new(&look, cx);
+        let zones = cx.new(|cx| ZoneSystem::new(&look, cx));
+        cx.observe(&zones, |this, _, cx| {
+            this.sync_photo_panels(cx);
+            cx.notify();
+        })
+        .detach();
         let workspace = Self {
+            levels: LevelsEditor::new(&look, &viewport, cx),
             zones,
             look,
             focus_scope,
@@ -192,13 +201,13 @@ impl Workspace {
             !self.surround_hidden && self.full_screen.is_none() && !panel.hidden && !panel.collapsed
         };
         let zones = visible(PanelId::ZoneSystem);
-        let mask = if zones && self.zones.enabled {
-            self.zones.selected
+        let mask = if zones {
+            self.zones.read(cx).mask()
         } else {
             Default::default()
         };
         self.viewport.update(cx, |view, cx| {
-            view.set_histogram_visible(zones || visible(PanelId::Histogram), cx);
+            view.set_histogram_visible(zones || visible(PanelId::Histogram) || visible(PanelId::Levels), cx);
             view.set_zone_mask(mask, cx);
             view.set_original_visible(visible(PanelId::OriginalImage), cx);
         });

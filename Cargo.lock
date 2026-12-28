@@ -4162,10 +4162,13 @@ dependencies = [
  "rawler",
  "xgpui",
  "xgpui-color",
+ "xgpui-curve",
  "xgpui-gpu-interop",
  "xgpui-luma",
  "xgpui-luma-color",
  "xgpui-luma-look-radix",
+ "xgpui-luma-plot",
+ "xgpui-media",
 ]
 
 [[package]]
@@ -7411,6 +7414,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e25063c97bdc913096978e73ac6e7469e484a94c5a6fd08b9b6340a2eac7a1b"
 
 [[package]]
+name = "xgpui-curve"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0b19a3a60737a10ece64c96255a673fffacb061e708578c2c1a7bd6413601a0"
+dependencies = [
+ "kurbo",
+ "xgpui",
+]
+
+[[package]]
 name = "xgpui-gpu-interop"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7548,6 +7561,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xgpui-luma-plot"
+version = "1.1.0"
+source = "git+https://github.com/gpui-luma-dev/xgpui-luma?rev=10d48b20f9ab335be6d93b11d71f1595febe6c3e#10d48b20f9ab335be6d93b11d71f1595febe6c3e"
+dependencies = [
+ "xgpui",
+ "xgpui-luma",
+]
+
+[[package]]
 name = "xgpui-macos"
 version = "11.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7601,6 +7623,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "xgpui-media"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd324a0f5f3600d69373b862a51ee235027bbf02835df94c70f768119a00c4"
+dependencies = [
+ "anyhow",
+ "half",
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "refineable-gpui-unofficial",
+ "xgpui",
+ "xgpui-apple",
+ "xgpui-color",
+ "xgpui-shader",
+ "xgpui-windows",
+]
+
+[[package]]
 name = "xgpui-platform"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7613,6 +7654,29 @@ dependencies = [
  "xgpui-linux",
  "xgpui-macos",
  "xgpui-web",
+ "xgpui-windows",
+]
+
+[[package]]
+name = "xgpui-shader"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bd7d0dc92bff8449a941f24961882bd16efef1ee17d971900390ac0910e6639"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "naga",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "refineable-gpui-unofficial",
+ "serde",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "windows 0.62.2",
+ "xgpui",
+ "xgpui-apple",
+ "xgpui-curve",
  "xgpui-windows",
 ]
 

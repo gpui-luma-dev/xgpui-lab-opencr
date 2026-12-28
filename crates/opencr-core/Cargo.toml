@@ -20,7 +20,10 @@ log.workspace = true
 lucide-svg-static.workspace = true
 pollster = "0.4"
 rawler = "0.8.0"
+xgpui-curve = { workspace = true, features = ["series", "gpui"] }
+xgpui-luma-plot.workspace = true
 xgpui-color.workspace = true
+xgpui-media = "0.14.0"
 xgpui-gpu-interop = { version = "0.10.0", features = ["wgpu"] }
 xgpui-luma.workspace = true
 xgpui-luma-color.workspace = true
