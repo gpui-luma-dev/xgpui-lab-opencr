@@ -46,6 +46,7 @@ pub(super) struct ViewParams {
     pub(super) targets: [[f32; 4]; TARGET_STRIDE * (MAX_TARGETS + 1)],
     pub(super) target_info: [f32; 4],
     pub(super) display_to_lms: [[f32; 4]; 3],
+    levels: [[f32; 4]; 64],
 }
 
 /// The histogram pass's own pipeline and buffers: its grade parameters must not share the display
@@ -315,6 +316,7 @@ impl Develop {
                 ]
             },
             display_to_lms: color::wgsl_matrix(mask::display_to_lms())?,
+            levels: [[0.; 4]; 64],
         })
     }
 
@@ -394,6 +396,10 @@ impl Develop {
         self.clear_surround = clear;
     }
 
+    pub fn set_levels(&mut self, levels: crate::engine::levels::Levels) {
+        self.levels = levels;
+    }
+
     pub fn set_split(&mut self, split: Option<Split>) {
         self.split = split;
     }
@@ -405,24 +411,26 @@ impl Develop {
 
     /// Encode the display pass into `target`, which must be `Rgba16Float` and render-attachable.
     pub fn encode(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
-        self.encode_frame(target, view, self.zone_mask.bits(), self.split)
+        self.encode_frame(target, view, true)
     }
 
     pub(crate) fn encode_without_zones(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
-        self.encode_frame(target, view, 0, None)
+        self.encode_frame(target, view, false)
     }
 
-    fn encode_frame(
-        &self,
-        target: &wgpu::Texture,
-        view: &View,
-        zones: u16,
-        split: Option<Split>,
-    ) -> Result<wgpu::CommandBuffer> {
+    fn encode_frame(&self, target: &wgpu::Texture, view: &View, display: bool) -> Result<wgpu::CommandBuffer> {
         ensure!(!self.lost.load(Ordering::Acquire), "the GPU device was lost; restart opencr");
         let loaded = self.loaded.as_ref().context("no image loaded")?;
         let mut params = Self::view_params(loaded, view)?;
-        params.display_luma[3] = f32::from(zones);
+        let split = if display { self.split } else { None };
+        if display {
+            params.display_luma[3] = f32::from(self.zone_mask.bits());
+            if self.levels != Default::default() {
+                for (out, value) in params.levels.iter_mut().flatten().zip(self.levels.table()) {
+                    *out = f32::from(value) / 255.;
+                }
+            }
+        }
         if self.clear_surround {
             params.background = [0.0; 4];
         }

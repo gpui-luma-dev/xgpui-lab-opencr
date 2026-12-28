@@ -444,6 +444,7 @@ impl Develop {
             lost,
             clear_surround: false,
             zone_mask: Default::default(),
+            levels: Default::default(),
         })
     }
 }

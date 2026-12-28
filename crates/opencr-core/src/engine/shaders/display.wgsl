@@ -38,7 +38,15 @@ fn fragment(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Only the crop editor shows the whole frame, whose corners a turned image leaves empty.
     if (any(p < vec2<f32>(-0.5)) || any(p > view.image + 0.5)) { return view.background; }
     let footprint = 1.0 / view.zoom;
-    let color = vignette(shade(p, footprint), q);
+    var color = vignette(shade(p, footprint), q);
+    // The final entry is always white for an active monochrome curve.
+    if (view.levels[63].w > 0.0) {
+        let index = srgb_encode(dot(color, view.display_luma.xyz)) * 255.0;
+        let lo = u32(index);
+        let hi = min(lo + 1u, 255u);
+        let tone = mix(view.levels[lo / 4u][lo % 4u], view.levels[hi / 4u][hi % 4u], fract(index));
+        color = vec3<f32>(srgb_decode(tone));
+    }
     // Only classify stripe pixels. Use the histogram's encoded display-luma bin.
     let zones = u32(view.display_luma.w);
     if (zones != 0u && (u32(frag.x) + u32(frag.y)) % 12u < 2u) {

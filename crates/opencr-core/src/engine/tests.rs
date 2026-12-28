@@ -341,3 +341,28 @@ fn comparison_splits_the_same_camera_and_keeps_hatching_on_the_edit() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn levels_only_map_the_current_side_and_preserve_the_input_histogram() {
+    use super::{
+        gpu::Split,
+        levels::{Levels, Handle},
+    };
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.3)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let counts = histogram(&develop, adjust);
+    develop.set_split(Some(Split::Vertical(64)));
+    let baseline = draw(&develop, &view);
+    let mut levels = Levels::default();
+    levels.move_to(Handle::Black, 0.88);
+    develop.set_levels(levels);
+    let result = draw(&develop, &view);
+    assert_eq!(result[32], baseline[32]);
+    assert!(baseline[96][1] > 0.1 && result[96][1] < 0.001);
+    assert_eq!(histogram(&develop, adjust), counts);
+    develop.set_levels(Levels::default());
+    assert_eq!(draw(&develop, &view), baseline);
+}

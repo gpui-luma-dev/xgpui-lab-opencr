@@ -214,6 +214,7 @@ pub struct Develop {
     /// Draw nothing where the photo isn't, in place of the dark surround.
     clear_surround: bool,
     zone_mask: super::histogram::Zones,
+    levels: super::levels::Levels,
 }
 
 impl Develop {

@@ -556,7 +556,7 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
         ("menu-row-original-image", "panel-original-image"),
         ("menu-row-histogram", "panel-histogram"),
         ("menu-row-sensitivity", "panel-sensitivity"),
-        ("menu-row-levels-curves", "panel-levels-curves"),
+        ("menu-row-levels", "panel-levels"),
     ] {
         assert!(cx.debug_bounds(panel).is_none());
         click(&mut cx, "panels");
@@ -739,4 +739,59 @@ fn compare_divider_drags_over_the_photo_without_changing_its_camera() {
     click(&mut cx, "tool-compare");
     assert!(cx.debug_bounds("compare-divider").is_none());
     assert_eq!(zoomed, photo(&mut cx));
+}
+
+#[test]
+fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
+    use opencr_core::engine::levels::{Handle, Levels};
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            if let Some(path) = std::env::var_os("OPENCR_JPEG") {
+                this.open_path(path.into(), cx);
+            } else {
+                this.viewport.update(cx, |v, cx| {
+                    v.pretend_image([1600, 900]);
+                    cx.notify();
+                });
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let photo = cx.debug_bounds("photo").unwrap();
+    // Avoid the closing menu covering the left handles during its fade.
+    window.update(&mut cx, |this, _, cx| this.panels_command("levels", cx)).unwrap();
+    cx.update(|window, app| window.simulate_next_frame(app));
+    cx.run_until_parked();
+    let graph = cx.debug_bounds("levels-graph").unwrap();
+    let state = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
+    assert!(graph.size.width > px(210.) && graph.size.height > px(210.), "{graph:?}");
+    let drag = |cx: &mut VisualTestContext, id, x, y| {
+        let from = cx.debug_bounds(id).unwrap().center();
+        let to = from + gpui::point(px(x), px(y));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from + gpui::point(px(6.), px(0.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    let low = cx.debug_bounds("levels-low").unwrap().center();
+    assert!(
+        (low.x - graph.left()).abs() < px(1.) && (low.y - graph.bottom()).abs() < px(1.),
+        "{low:?} {graph:?}"
+    );
+    drag(&mut cx, "levels-black", 30., 0.);
+    assert!(state(&mut cx).point(Handle::Black)[0] > 0.09, "{:?}", state(&mut cx));
+    drag(&mut cx, "levels-high", -30., 0.);
+    assert!(state(&mut cx).point(Handle::White)[0] < 0.91);
+    drag(&mut cx, "levels-shadows", 0., -22.);
+    assert!(state(&mut cx).point(Handle::Shadows)[1] > 0.3);
+    drag(&mut cx, "levels-highlights", 0., 22.);
+    assert!(state(&mut cx).point(Handle::Highlights)[1] < 0.7);
+    drag(&mut cx, "levels-middle", 24., 0.);
+    assert!(state(&mut cx).point(Handle::Middle)[0] > 0.55);
+    click(&mut cx, "levels-reset");
+    assert_eq!(state(&mut cx), Levels::default());
+    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
 }

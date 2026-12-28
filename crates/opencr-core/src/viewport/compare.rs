@@ -142,10 +142,10 @@ impl Viewport {
                 log::error!("painting JPEG: {error:#}");
             }
             if current
-                && let Some(mask) = &self.zone_mask.image
+                && let Some(mask) = &self.jpeg_preview.image
                 && let Err(error) = window.paint_image(bounds, bounds, Default::default(), mask.clone(), 0, false)
             {
-                log::error!("painting zone mask: {error:#}");
+                log::error!("painting JPEG preview: {error:#}");
             }
         };
         if let Some(divider) = self.divider() {

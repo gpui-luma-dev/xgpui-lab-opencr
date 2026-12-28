@@ -2,6 +2,7 @@
 //! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
 mod controls;
 mod hosts;
+mod levels;
 mod move_handle;
 mod panel;
 mod style;
@@ -83,6 +84,7 @@ pub(crate) struct Workspace {
     viewport: Entity<Viewport>,
     controls: Controls,
     zones: zones::ZoneSystem,
+    levels: levels::Editor,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -138,6 +140,7 @@ impl Workspace {
         let controls = Controls::new(&look, &layout, cx);
         let zones = zones::ZoneSystem::new(&look, cx);
         let workspace = Self {
+            levels: levels::Editor::new(&look, cx),
             zones,
             look,
             focus_scope,
@@ -198,7 +201,7 @@ impl Workspace {
             Default::default()
         };
         self.viewport.update(cx, |view, cx| {
-            view.set_histogram_visible(zones || visible(PanelId::Histogram), cx);
+            view.set_histogram_visible(zones || visible(PanelId::Histogram) || visible(PanelId::Levels), cx);
             view.set_zone_mask(mask, cx);
             view.set_original_visible(visible(PanelId::OriginalImage), cx);
         });

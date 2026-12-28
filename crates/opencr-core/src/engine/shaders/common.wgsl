@@ -53,6 +53,7 @@ struct View {
     // w: 1 to dim what lies outside the shown mask (the X-ray), not only outline it.
     target_info: vec4<f32>,
     display_to_lms: mat3x3<f32>, // linear Display P3 to Oklab's LMS
+    levels: array<vec4<f32>, 64>, // 256 encoded tones, all zero when bypassed
 }
 
 const MID_GRAY: f32 = 0.18;

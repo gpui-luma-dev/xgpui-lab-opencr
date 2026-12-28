@@ -5,12 +5,13 @@ use std::sync::Arc;
 use gpui::{Context, Task};
 
 use super::{State, Viewport};
-use crate::engine::histogram::Histogram;
+use crate::engine::{histogram::Histogram, levels::Levels};
 
 #[derive(Default)]
 pub(super) struct Meter {
     hidden: bool,
     counts: Option<Arc<Histogram>>,
+    mapped: Option<Arc<Histogram>>,
     task: Option<Task<()>>,
     dirty: bool,
     // Same-photo edits can show intermediate results during a slider drag. Different photos cannot.
@@ -20,6 +21,7 @@ pub(super) struct Meter {
 impl Meter {
     pub(super) fn invalidate_photo(&mut self) {
         self.counts = None;
+        self.mapped = None;
         // A submitted GPU pass cannot be recalled. Keep its slot until it finishes and ignore its result.
         self.discard_result = self.task.is_some();
         self.dirty = true;
@@ -28,7 +30,34 @@ impl Meter {
 
 impl Viewport {
     pub fn histogram(&self) -> Option<&Arc<Histogram>> {
+        self.histogram.mapped.as_ref().or(self.histogram.counts.as_ref())
+    }
+
+    /// Stable, pre-levels input for the graph behind the editable curve.
+    pub fn levels_input(&self) -> Option<&Arc<Histogram>> {
         self.histogram.counts.as_ref()
+    }
+
+    pub fn levels(&self) -> Levels {
+        self.levels
+    }
+
+    pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
+        if self.has_image() && self.levels != levels {
+            self.levels = levels;
+            self.remap_histogram();
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
+    fn remap_histogram(&mut self) {
+        self.histogram.mapped = self
+            .histogram
+            .counts
+            .as_ref()
+            .filter(|_| !self.show_original && self.levels != Levels::default())
+            .map(|input| Arc::new(self.levels.remap(input)));
     }
 
     /// Workspaces with a permanently visible plot need no visibility updates.
@@ -80,6 +109,7 @@ impl Viewport {
                 match result {
                     Ok(counts) => {
                         this.histogram.counts = Some(Arc::new(counts));
+                        this.remap_histogram();
                         if !this.histogram.hidden {
                             cx.notify();
                         }
