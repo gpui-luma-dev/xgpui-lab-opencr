@@ -1,5 +1,9 @@
 //! Monochrome levels in displayed (encoded) tones. The same curve drives the editor,
 //! JPEG preview, RAW display pass, and redistribution of cached histogram counts.
+use xgpui_curve::{
+    func::{FunctionalCurve, LutOptions},
+    geom::Point,
+};
 use super::histogram::{BINS, Histogram};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +43,9 @@ impl Levels {
     }
 
     pub fn move_to(&mut self, handle: Handle, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
         match handle {
             Handle::Black => self.black = value.clamp(0., self.white - 0.1),
             Handle::White => self.white = value.clamp(self.black + 0.1, 1.),
@@ -48,39 +55,29 @@ impl Levels {
         }
     }
 
-    /// Monotone cubic interpolation. Harmonic-mean tangents keep flat segments flat.
-    pub fn table(self) -> [u8; BINS] {
+    pub fn knots(self) -> [Point; 5] {
         use Handle::*;
-        let points = [Black, Shadows, Middle, Highlights, White].map(|h| self.point(h));
-        let slopes: [f32; 4] = std::array::from_fn(|i| {
-            let [x, y] = points[i];
-            (points[i + 1][1] - y) / (points[i + 1][0] - x)
-        });
-        let tangent = |i: usize| match i {
-            0 => slopes[0],
-            4 => slopes[3],
-            _ => {
-                let (a, b) = (slopes[i - 1], slopes[i]);
-                2. * a * b / (a + b).max(f32::EPSILON)
-            }
-        };
-        std::array::from_fn(|bin| {
-            let x = bin as f32 / 255.;
-            if x <= self.black {
-                return 0;
-            }
-            if x >= self.white {
-                return 255;
-            }
-            let i = points.partition_point(|p| p[0] <= x) - 1;
-            let dx = points[i + 1][0] - points[i][0];
-            let t = (x - points[i][0]) / dx;
-            let u = 1. - t;
-            let y = points[i][1] * u * u * (1. + 2. * t)
-                + points[i + 1][1] * t * t * (1. + 2. * u)
-                + dx * t * u * (u * tangent(i) - t * tangent(i + 1));
-            (255. * y).round() as u8
+        [Black, Shadows, Middle, Highlights, White].map(|handle| {
+            let [x, y] = self.point(handle);
+            Point::new(x.into(), y.into())
         })
+    }
+
+    pub fn curve(self) -> FunctionalCurve {
+        FunctionalCurve::monotone(&self.knots()).expect("level constraints keep knots strictly ordered")
+    }
+
+    pub(crate) fn float_table(self) -> [f32; BINS] {
+        // Sample the full display range so moved black and white points clip the tails.
+        let mut lut = [0.; BINS];
+        self.curve()
+            .fill_lut_f32_with(&mut lut, LutOptions { domain: Some((0., 1.)), ..Default::default() })
+            .expect("finite normalized levels domain");
+        lut
+    }
+
+    pub fn table(self) -> [u8; BINS] {
+        self.float_table().map(|value| (value * (BINS - 1) as f32).round() as u8)
     }
 
     pub(crate) fn remap(self, input: &Histogram) -> Histogram {
@@ -113,6 +110,23 @@ mod tests {
             assert_eq!(table[50], 0);
             assert_eq!(table[255], 255);
             assert_eq!(levels.remap(&Histogram { channels: [[1; BINS]; 4] }).total(), 256);
+        }
+    }
+
+    #[test]
+    fn float_lut_holds_clipped_tails_and_retains_fractional_tones() {
+        let mut levels = Levels::default();
+        levels.move_to(Handle::Black, 0.2);
+        levels.move_to(Handle::White, 0.8);
+        levels.move_to(Handle::Middle, 0.65);
+        levels.move_to(Handle::Middle, f32::NAN);
+        let lut = levels.float_table();
+        assert!(lut[..51].iter().all(|&v| v == 0.));
+        assert!(lut[205..].iter().all(|&v| v == 1.));
+        assert!(lut.windows(2).all(|p| p[0] <= p[1]));
+        assert!((lut[128] * 255.).fract() > 0.001);
+        for (v, byte) in lut.into_iter().zip(levels.table()) {
+            assert!((v * 255. - f32::from(byte)).abs() <= 0.5);
         }
     }
 }

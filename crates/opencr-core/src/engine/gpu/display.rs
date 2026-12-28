@@ -397,7 +397,12 @@ impl Develop {
     }
 
     pub fn set_levels(&mut self, levels: crate::engine::levels::Levels) {
-        self.levels = levels;
+        // Camera and comparison changes reuse the last edit.
+        if levels == Default::default() {
+            self.levels = None;
+        } else if self.levels.as_ref().is_none_or(|(existing, _)| *existing != levels) {
+            self.levels = Some((levels, levels.float_table()));
+        }
     }
 
     pub fn set_split(&mut self, split: Option<Split>) {
@@ -425,10 +430,8 @@ impl Develop {
         let split = if display { self.split } else { None };
         if display {
             params.display_luma[3] = f32::from(self.zone_mask.bits());
-            if self.levels != Default::default() {
-                for (out, value) in params.levels.iter_mut().flatten().zip(self.levels.table()) {
-                    *out = f32::from(value) / 255.;
-                }
+            if let Some((_, lut)) = &self.levels {
+                params.levels.as_flattened_mut().copy_from_slice(lut);
             }
         }
         if self.clear_surround {

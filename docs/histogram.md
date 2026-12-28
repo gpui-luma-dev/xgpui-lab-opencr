@@ -35,6 +35,10 @@ BW Lab starts each new file in neutral black and white. The main image, histogra
 
 ## Levels
 
-The Levels panel keeps its input histogram fixed while you drag. The curve maps 256 input tones to output values. The Histogram and Zone System panels redistribute their cached counts using that table, so dragging never requests another photo-wide histogram.
+Levels adjusts encoded display tones. The planned film characteristic curve operates on log exposure and needs its own input domain and position in the processing pipeline. Both can use the same XGPUI curve primitives.
 
-DNGs use the table in the display shader before zone hatching. JPEGs reuse the zone worker and a cache of visible grayscale values, capped at 1920 pixels on the longer side. Changing the camera invalidates that cache. Original Image and the original side of Compare bypass Levels. Opening another file restores a neutral curve.
+The panel keeps its input histogram fixed while you drag. Luma Plot draws the luminance area and grid. Luma buttons handle dragging and keyboard input. Five ordered points define the adjustment. In `xgpui-curve`, `FunctionalCurve::monotone` evaluates those points and `SeriesCurve::MonotoneX` draws the corresponding cubic segments. The graph and pointer input share one transform. Moving black or white holds the output at the endpoint beyond that point.
+
+The engine samples the full display range at 256 positions. DNGs cache the float table across camera and divider changes. The display shader interpolates between entries before zone hatching. JPEGs use rounded byte values on the zone worker with a cache of visible grayscale values capped at 1920 pixels on the longer side. Changing the camera invalidates that cache.
+
+The Histogram and Zone System panels redistribute cached counts using the byte table. This avoids a photo-wide scan while dragging. For DNGs the counts approximate the display because the histogram groups input values into bins before applying Levels. Original Image and the original side of Compare bypass Levels. Opening another file restores a neutral curve.

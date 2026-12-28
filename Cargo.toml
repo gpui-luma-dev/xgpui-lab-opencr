@@ -13,6 +13,8 @@ publish = false
 opencr-core = { path = "crates/opencr-core" }
 # The released SDK (1.1.0) is still on xgpui 6, so the SDK crates are pinned to a commit.
 # Keep the three revisions the same.
+xgpui-curve = { version = "0.10.0", default-features = false, features = ["func"] }
+xgpui-luma-plot = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }
 xgpui-luma = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }
 xgpui-luma-color = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }
 xgpui-luma-look-radix = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }

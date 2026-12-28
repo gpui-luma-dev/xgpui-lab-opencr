@@ -790,8 +790,10 @@ dependencies = [
  "lucide-static-svg",
  "opencr-core",
  "xgpui",
+ "xgpui-curve",
  "xgpui-luma",
  "xgpui-luma-look-radix",
+ "xgpui-luma-plot",
  "xgpui-platform",
 ]
 
@@ -4162,6 +4164,7 @@ dependencies = [
  "rawler",
  "xgpui",
  "xgpui-color",
+ "xgpui-curve",
  "xgpui-gpu-interop",
  "xgpui-luma",
  "xgpui-luma-color",
@@ -7411,6 +7414,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e25063c97bdc913096978e73ac6e7469e484a94c5a6fd08b9b6340a2eac7a1b"
 
 [[package]]
+name = "xgpui-curve"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0b19a3a60737a10ece64c96255a673fffacb061e708578c2c1a7bd6413601a0"
+dependencies = [
+ "kurbo",
+ "xgpui",
+]
+
+[[package]]
 name = "xgpui-gpu-interop"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7544,6 +7557,15 @@ dependencies = [
  "toml 0.8.23",
  "xgpui",
  "xgpui-color",
+ "xgpui-luma",
+]
+
+[[package]]
+name = "xgpui-luma-plot"
+version = "1.1.0"
+source = "git+https://github.com/gpui-luma-dev/xgpui-luma?rev=10d48b20f9ab335be6d93b11d71f1595febe6c3e#10d48b20f9ab335be6d93b11d71f1595febe6c3e"
+dependencies = [
+ "xgpui",
  "xgpui-luma",
 ]
 
