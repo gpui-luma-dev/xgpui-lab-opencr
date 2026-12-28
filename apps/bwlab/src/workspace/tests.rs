@@ -543,3 +543,33 @@ fn fitted_photos_stay_centered_in_the_application_window() {
         }
     }
 }
+
+#[test]
+fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let photo = cx.debug_bounds("photo").unwrap();
+    for (item, panel) in [
+        ("menu-row-filters", "panel-filters"),
+        ("menu-row-presets", "panel-presets"),
+        ("menu-row-history", "panel-history"),
+        ("menu-row-original-image", "panel-original-image"),
+        ("menu-row-histogram", "panel-histogram"),
+        ("menu-row-sensitivity", "panel-sensitivity"),
+        ("menu-row-levels-curves", "panel-levels-curves"),
+    ] {
+        assert!(cx.debug_bounds(panel).is_none());
+        click(&mut cx, "panels");
+        click(&mut cx, item);
+        // ListBox applies the measured scroll offset on the following frame.
+        cx.update(|window, app| window.simulate_next_frame(app));
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(panel).unwrap();
+        assert!(bounds.top() >= px(TOP_BAR) && bounds.bottom() <= px(900.0), "{panel} {bounds:?}");
+    }
+    assert!(cx.debug_bounds("presets-tray").is_none());
+    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-reset-layout");
+    window.update(&mut cx, |this, _, _| assert_eq!(this.layout, Layout::default())).unwrap();
+}

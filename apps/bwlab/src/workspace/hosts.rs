@@ -58,6 +58,12 @@ impl Host {
         Self { side, list }
     }
 
+    pub fn reveal(&self, id: PanelId, cx: &mut Context<Workspace>) {
+        if self.side.is_some() && self.list.state.visible_index(&id).is_some() {
+            self.list.scroll_to(id, cx);
+        }
+    }
+
     pub fn sync(&mut self, layout: &Layout, cx: &mut Context<Workspace>) {
         if self.list.state.snapshot().items().iter().copied().eq(layout.members(self.side)) {
             return;

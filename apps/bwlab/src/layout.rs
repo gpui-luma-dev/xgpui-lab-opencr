@@ -26,17 +26,43 @@ const INSPECTOR_MIN: f32 = 200.0;
 pub enum PanelId {
     Masks,
     Loupe,
+    Filters,
+    Presets,
+    History,
+    OriginalImage,
+    Histogram,
+    Sensitivity,
+    LevelsCurves,
     Inspector,
     Blank(usize),
 }
 
 impl PanelId {
-    pub const BUILT_INS: [Self; 3] = [Self::Masks, Self::Loupe, Self::Inspector];
+    pub const BUILT_INS: [Self; 10] = [
+        Self::Masks,
+        Self::Loupe,
+        Self::Filters,
+        Self::Presets,
+        Self::History,
+        Self::OriginalImage,
+        Self::Histogram,
+        Self::Sensitivity,
+        Self::LevelsCurves,
+        Self::Inspector,
+    ];
+    const STARTING: [Self; 3] = [Self::Masks, Self::Loupe, Self::Inspector];
 
     pub fn key(self) -> String {
         match self {
             Self::Masks => "masks".into(),
             Self::Loupe => "loupe".into(),
+            Self::Filters => "filters".into(),
+            Self::Presets => "presets".into(),
+            Self::History => "history".into(),
+            Self::OriginalImage => "original-image".into(),
+            Self::Histogram => "histogram".into(),
+            Self::Sensitivity => "sensitivity".into(),
+            Self::LevelsCurves => "levels-curves".into(),
             Self::Inspector => "inspector".into(),
             Self::Blank(n) => format!("blank-{n}"),
         }
@@ -45,24 +71,33 @@ impl PanelId {
     pub fn title(self) -> String {
         match self {
             Self::Masks => "Masks".into(),
-            Self::Loupe => "Loupe & Zones".into(),
+            Self::Loupe => "Loupe".into(),
+            Self::Filters => "Filters".into(),
+            Self::Presets => "Presets".into(),
+            Self::History => "History".into(),
+            Self::OriginalImage => "Original Image".into(),
+            Self::Histogram => "Histogram".into(),
+            Self::Sensitivity => "Sensitivity".into(),
+            Self::LevelsCurves => "Levels & Curves".into(),
             Self::Inspector => "Inspector".into(),
             Self::Blank(n) => format!("Panel {n}"),
         }
     }
 
     pub fn width(self) -> f32 {
-        match self {
-            Self::Masks | Self::Loupe | Self::Blank(_) => 260.0,
-            Self::Inspector => 308.0,
+        match self.home_side() {
+            Some(Side::Right) => RIGHT_COLUMN - 2.0 * GAP,
+            _ => LEFT_COLUMN - 2.0 * GAP,
         }
     }
 
     /// The column the panel starts in.
     fn home_side(self) -> Option<Side> {
         match self {
-            Self::Masks | Self::Loupe => Some(Side::Left),
-            Self::Inspector => Some(Side::Right),
+            Self::Masks | Self::Loupe | Self::Presets | Self::History | Self::OriginalImage => Some(Side::Left),
+            Self::Filters | Self::Histogram | Self::Sensitivity | Self::LevelsCurves | Self::Inspector => {
+                Some(Side::Right)
+            }
             Self::Blank(_) => None,
         }
     }
@@ -78,8 +113,9 @@ impl PanelId {
     /// The height outside a dock. The inspector docked takes what its side has left.
     fn height(self) -> f32 {
         match self {
-            Self::Masks | Self::Blank(_) => 240.0,
-            Self::Loupe => 300.0,
+            Self::Masks | Self::Filters | Self::Presets | Self::History | Self::OriginalImage | Self::Blank(_) => 240.0,
+            Self::Histogram | Self::Sensitivity => 160.0,
+            Self::Loupe | Self::LevelsCurves => 300.0,
             Self::Inspector => 560.0,
         }
     }
@@ -191,7 +227,13 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        let panels = PanelId::BUILT_INS.map(|id| (id, Panel::new(Place::Docked(id.home_side().unwrap())))).into();
+        let panels = PanelId::BUILT_INS
+            .map(|id| {
+                let mut panel = Panel::new(Place::Docked(id.home_side().unwrap()));
+                panel.hidden = !PanelId::STARTING.contains(&id);
+                (id, panel)
+            })
+            .into();
         Self { panels, order: PanelId::BUILT_INS.to_vec(), toolbar: None }
     }
 }
@@ -426,10 +468,10 @@ mod tests {
     #[test]
     fn docked_panels_stack_and_the_inspector_takes_the_rest() {
         let mut layout = Layout::default();
-        for id in PanelId::BUILT_INS {
+        for id in PanelId::STARTING {
             layout.dock(id, Side::Left);
         }
-        let [masks, loupe, inspector] = PanelId::BUILT_INS.map(|id| rect(&layout, id));
+        let [masks, loupe, inspector] = PanelId::STARTING.map(|id| rect(&layout, id));
         assert_eq!((masks.y, loupe.y, inspector.y), (16.0, 272.0, 588.0));
         assert_eq!(inspector.height, 246.0);
         assert_eq!(layout.rect(PanelId::Inspector, [1400.0, 300.0]).unwrap().height, INSPECTOR_MIN);
@@ -526,6 +568,7 @@ mod tests {
         for id in PanelId::BUILT_INS {
             for side in [Side::Left, Side::Right] {
                 let mut layout = Layout::default();
+                layout.set_hidden(id, false);
                 layout.dock(id, side);
                 clear_of_the_photo(&layout);
             }

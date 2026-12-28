@@ -210,6 +210,7 @@ impl Workspace {
 
     /// A command from the Panels menu: an action, or the key of a panel to show or hide.
     fn panels_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        let mut reveal = None;
         match command {
             "new-panel" => {
                 let id = self.layout.add_blank_panel(self.area);
@@ -224,11 +225,21 @@ impl Workspace {
             key => {
                 let selected = self.layout.ids().find(|id| id.key() == key);
                 if let Some(id) = selected {
-                    self.layout.set_hidden(id, !self.layout.panel(id).hidden);
+                    let hidden = !self.layout.panel(id).hidden;
+                    self.layout.set_hidden(id, hidden);
+                    if !hidden {
+                        self.surround_hidden = false;
+                        reveal = Some(id);
+                    }
                 }
             }
         }
         self.sync_layout(cx);
+        if let Some(id) = reveal {
+            for host in &self.hosts {
+                host.reveal(id, cx);
+            }
+        }
         self.sync_panels_menu(cx);
     }
 
