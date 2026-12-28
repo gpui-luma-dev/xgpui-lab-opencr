@@ -182,35 +182,6 @@ fn the_presets_tray_fits_its_list() {
 }
 
 #[test]
-fn dock_preview_matches_the_drop_and_docks_hide_with_the_surround() {
-    let (app, window) = start();
-    let mut cx = visual(&app, window);
-    let photo = cx.debug_bounds("photo").unwrap();
-    let left = cx.debug_bounds("dock-Left").unwrap();
-    let right = cx.debug_bounds("dock-Right").unwrap();
-    assert_eq!(left.right(), photo.left());
-    assert_eq!(right.left(), photo.right());
-
-    let from = cx.debug_bounds("loupe-grip").unwrap().center();
-    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
-    for to in [from + gpui::point(px(8.0), px(8.0)), photo.center(), right.center()] {
-        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
-        cx.run_until_parked();
-        if to == photo.center() {
-            assert!(cx.debug_bounds("dock-preview").is_none());
-        }
-    }
-    let preview = cx.debug_bounds("dock-preview").unwrap();
-    cx.simulate_mouse_up(right.center(), MouseButton::Left, Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("panel-loupe").unwrap(), preview);
-    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
-    cx.simulate_keystrokes("shift-tab");
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("dock-Left").is_none() && cx.debug_bounds("dock-Right").is_none());
-}
-
-#[test]
 fn a_dragged_panel_lands_where_it_is_let_go() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
@@ -233,13 +204,8 @@ fn a_dragged_panel_lands_where_it_is_let_go() {
     let after = cx.debug_bounds("panel-masks").unwrap();
     assert_eq!(after.origin, before.origin + gpui::point(px(400.0), px(200.0)), "it stays under the pointer");
 
-    // The pointer chooses a dock, even over another panel. Pull back to the photo to detach.
-    for (x, side) in [(1200.0, Side::Right), (100.0, Side::Left)] {
-        drag(&mut cx, gpui::point(px(x), px(300.0)));
-        assert_eq!(place(&mut cx), Place::Docked(side));
-        assert!(cx.debug_bounds("dock-preview").is_none());
-    }
-    for x in [700.0, 900.0] {
+    // It lands wherever it is let go, edges included.
+    for x in [1200.0, 100.0, 700.0] {
         drag(&mut cx, gpui::point(px(x), px(300.0)));
         assert!(matches!(place(&mut cx), Place::Float { .. }), "{x}");
     }

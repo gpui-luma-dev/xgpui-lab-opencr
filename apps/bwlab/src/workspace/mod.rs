@@ -24,7 +24,6 @@ use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
 
 use self::controls::Controls;
-use self::move_handle::Movable;
 use crate::layout::{Layout, PanelId, Side, photo_rect};
 
 const TOP_BAR: f32 = 48.0;
@@ -83,7 +82,6 @@ pub(crate) struct Workspace {
     area: [f32; 2],
     /// Where the last pressed panel header or toolbar grip was held.
     grab: Point<Pixels>,
-    dragging_panel: Option<PanelId>,
     tray_open: bool,
     /// Only the top bar and the photo are shown.
     photo_only: bool,
@@ -136,7 +134,6 @@ impl Workspace {
             layout,
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
-            dragging_panel: None,
             tray_open: false,
             photo_only: false,
             full_screen: None,
@@ -302,7 +299,7 @@ impl Workspace {
     }
 
     /// Everything under the top bar, later children over earlier ones.
-    fn work_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn work_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let photo = photo_rect(self.area, self.tray_open, self.photo_only);
         let surface = div().flex_1().min_h_0().relative().child(
             div()
@@ -317,45 +314,15 @@ impl Workspace {
         if self.photo_only {
             return surface;
         }
-        let chrome = self.look.chrome();
-        let docks = [Side::Left, Side::Right].map(|side| {
-            let column = side.column(self.area);
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(column.x))
-                .w(px(column.width))
-                .debug_selector(move || format!("dock-{side:?}"))
-                .bg(chrome.content_background.blend(chrome.border.opacity(0.22)))
-                .border_color(chrome.border.opacity(0.65))
-                .when(side == Side::Left, |dock| dock.border_r_1())
-                .when(side == Side::Right, |dock| dock.border_l_1())
-        });
         let panels: Vec<_> =
             self.layout.arrange(self.area).into_iter().map(|(id, rect)| self.panel(id, rect, cx)).collect();
         surface
-            .children(docks)
             .children(self.tray_open.then(|| self.tray()))
             .child(self.presets_bar())
             .children(panels)
             // Over the panels, so it can't be lost under one.
             .child(self.toolbar(cx))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
-            // Cards occlude the work area, so receive drops above the cards during a panel drag.
-            .when(self.dragging_panel.is_some(), |surface| {
-                surface.child(div().absolute().inset_0().children(self.dock_preview(window)).on_drop(cx.listener(
-                    |this, target: &Movable, window, cx| {
-                        this.dragging_panel = None;
-                        if let Movable::Panel(id) = *target
-                            && let Some(side) = this.drop_side(window)
-                        {
-                            this.change(cx, |layout| layout.dock(id, side));
-                        }
-                        cx.notify();
-                    },
-                )))
-            })
     }
 }
 
@@ -363,9 +330,6 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         self.sync_native_appearance(window, cx);
-        if !cx.has_active_drag() {
-            self.dragging_panel = None;
-        }
         let viewport = window.viewport_size();
         self.area = [viewport.width.as_f32(), (viewport.height.as_f32() - TOP_BAR).max(0.0)];
         let chrome = self.look.chrome();
@@ -385,8 +349,6 @@ impl Render for Workspace {
             let photo = div().debug_selector(|| "photo".into()).size_full().child(self.viewport.clone());
             return root.bg(gpui::black()).child(photo);
         }
-        root.bg(chrome.content_background)
-            .child(self.top_bar(&chrome, cx))
-            .child(self.work_area(window, cx))
+        root.bg(chrome.content_background).child(self.top_bar(&chrome, cx)).child(self.work_area(cx))
     }
 }

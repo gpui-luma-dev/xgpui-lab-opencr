@@ -107,10 +107,6 @@ impl Workspace {
 
     pub(super) fn drag(&mut self, event: &DragMoveEvent<Movable>, cx: &mut Context<Self>) {
         let target = *event.drag(cx);
-        self.dragging_panel = match target {
-            Movable::Panel(id) => Some(id),
-            Movable::Toolbar => None,
-        };
         let corner = event.event.position - event.bounds.origin - self.grab;
         self.move_to(target, [corner.x.as_f32(), corner.y.as_f32()], cx);
     }
