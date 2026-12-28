@@ -22,13 +22,16 @@ use crate::engine::{
     decode::{self, RawFrame},
     geometry::{Geometry, Handle, Orientation, Rect},
     gpu::{DemosaicMethod, Develop, Overlay, Probe, View},
-    histogram::Histogram,
     present::Presenter,
 };
 use crate::theme::LookExt;
 
 mod camera;
+mod compare;
+mod histogram;
 mod jpeg;
+mod original;
+mod zones;
 mod crop;
 
 pub use camera::Camera;
@@ -56,8 +59,12 @@ enum Photo {
 }
 
 pub struct Viewport {
+    compare: Option<compare::Comparison>,
     allow_jpeg: bool,
+    monochrome: bool,
+    original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
+    zone_mask: zones::ZoneMask,
     look: Arc<Look>,
     develop: Option<Develop>,
     presenter: Presenter,
@@ -102,10 +109,7 @@ pub struct Viewport {
     picking: bool,
     pick_task: Option<Task<()>>,
     as_shot: Option<WhiteBalance>,
-    histogram: Option<Arc<Histogram>>,
-    histogram_task: Option<Task<()>>,
-    /// The adjustments changed while a histogram was in flight, so another is due.
-    histogram_stale: bool,
+    histogram: histogram::Meter,
     /// The viewport in physical pixels.
     extent: [u32; 2],
     bounds: Bounds<Pixels>,
@@ -118,8 +122,12 @@ impl Viewport {
     pub fn new(look: Arc<Look>) -> Self {
         Self {
             look,
+            compare: None,
             allow_jpeg: false,
+            monochrome: false,
+            original: Default::default(),
             jpeg: None,
+            zone_mask: Default::default(),
             develop: None,
             presenter: Presenter::default(),
             surface: Arc::default(),
@@ -147,9 +155,7 @@ impl Viewport {
             picking: false,
             pick_task: None,
             as_shot: None,
-            histogram: None,
-            histogram_task: None,
-            histogram_stale: false,
+            histogram: Default::default(),
             extent: [0, 0],
             bounds: Bounds::default(),
             scale: 1.0,
@@ -454,42 +460,6 @@ impl Viewport {
         adjust
     }
 
-    /// The histogram of the image as displayed, once one has been counted.
-    pub fn histogram(&self) -> Option<&Arc<Histogram>> {
-        self.histogram.as_ref()
-    }
-
-    /// Count the histogram for the current adjustments. Requests made while one is in flight
-    /// coalesce into a single follow-up, so dragging a slider never queues a backlog.
-    fn request_histogram(&mut self, cx: &mut Context<Self>) {
-        if self.histogram_task.is_some() {
-            self.histogram_stale = true;
-            return;
-        }
-        let Some(develop) = &self.develop else { return };
-        let job = match develop.start_histogram(self.shown_adjustments()) {
-            Ok(job) => job,
-            Err(error) => {
-                log::warn!("histogram unavailable: {error:#}");
-                return;
-            }
-        };
-        self.histogram_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { job.wait() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.histogram_task = None;
-                match result {
-                    Ok(histogram) => this.histogram = Some(Arc::new(histogram)),
-                    Err(error) => log::warn!("histogram readback failed: {error:#}"),
-                }
-                cx.notify();
-                if std::mem::take(&mut this.histogram_stale) {
-                    this.request_histogram(cx);
-                }
-            });
-        }));
-    }
-
     /// Back to the file as shot: as-shot white balance, no exposure or contrast.
     pub fn reset_adjustments(&mut self, cx: &mut Context<Self>) {
         self.crop_ratio = None;
@@ -501,6 +471,16 @@ impl Viewport {
         &self.state
     }
 
+    /// Start each photo in neutral black and white, retaining the original color data.
+    pub fn with_monochrome_default(mut self) -> Self {
+        self.monochrome = true;
+        self
+    }
+
+    fn jpeg_grayscale(&self) -> bool {
+        self.shown_adjustments().saturation == -1.0
+    }
+
     /// Enable display of finished JPEG photos in workspaces without raw editing controls.
     pub fn with_jpeg_support(mut self) -> Self {
         self.allow_jpeg = true;
@@ -510,6 +490,8 @@ impl Viewport {
     /// Decode on the background executor, then install the photo on this thread.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
+        self.histogram.invalidate_photo();
+        self.original.clear(cx);
         self.state = State::Loading(name.clone());
         self.render_error = None;
         self.file_name = Some(name.clone());
@@ -562,9 +544,6 @@ impl Viewport {
                 (develop.image_size().expect("loaded above"), frame.label.into(), None)
             }
             Photo::Jpeg(jpeg) => {
-                self.histogram_task = None;
-                self.histogram_stale = false;
-                self.histogram = None;
                 self.surface.lock().unwrap_or_else(|error| error.into_inner()).take();
                 self.retry.store(false, Ordering::Release);
                 self.presenter = Presenter::default();
@@ -580,6 +559,9 @@ impl Viewport {
         self.jpeg = jpeg;
         self.source = size;
         self.adjust = self.file_adjustments();
+        if self.monochrome {
+            self.adjust.saturation = -1.0;
+        }
         self.preview = None;
         self.show_original = false;
         self.cropping = None;
@@ -628,13 +610,22 @@ impl Viewport {
     }
 
     fn render_frame(&mut self, cx: &mut Context<Self>) {
+        let zones = if self.show_original {
+            Default::default()
+        } else {
+            self.zone_mask.selected
+        };
+        self.refresh_zone_mask(zones, cx);
         let adjust = self.drawn_adjustments();
+        let split = self.divider().map(|divider| divider.physical(self.scale));
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
             return;
         };
         // The comparison shows the file as it opened, with no mask over it.
         let overlay = self.overlay.filter(|_| !self.show_original);
         let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
+        develop.set_split(split);
+        develop.set_zone_mask(zones);
         develop.set_clear_surround(self.clear_surround);
         match self.presenter.render(develop, &view) {
             Ok(Some(surface)) => {
@@ -776,19 +767,7 @@ impl Render for Viewport {
                     move |bounds, _, window, cx| {
                         let viewport = painting.read(cx);
                         if let Some(jpeg) = &viewport.jpeg {
-                            let origin = viewport.window_point([0.0, 0.0]).unwrap();
-                            let end = viewport.window_point([1.0, 1.0]).unwrap();
-                            let image_bounds = Bounds::from_corners(origin, end);
-                            if let Err(error) = window.paint_image(
-                                bounds,
-                                image_bounds,
-                                Default::default(),
-                                jpeg.image.clone(),
-                                0,
-                                false,
-                            ) {
-                                log::error!("painting JPEG: {error:#}");
-                            }
+                            viewport.paint_jpeg(jpeg, bounds, window);
                             return;
                         }
                         let current = surface.lock().unwrap_or_else(|error| error.into_inner()).clone();
@@ -809,6 +788,7 @@ impl Render for Viewport {
                 .absolute()
                 .size_full(),
             )
+            .children(self.compare_handle())
             .children(self.show_status.then(|| {
                 div()
                     .debug_selector(|| "opencr-color-status".into())

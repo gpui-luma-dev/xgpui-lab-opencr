@@ -1,6 +1,8 @@
 //! A panel: a header that drags, docks, pins, collapses and closes it, over its body.
 use std::{rc::Rc, cell::Cell};
-use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Point, Pixels, div, prelude::*, px};
+use gpui::{
+    StyledImage, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Point, Pixels, div, prelude::*, px,
+};
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 
@@ -42,7 +44,7 @@ impl Workspace {
                 cx.listener(move |this, _, _, cx| this.change(cx, |layout| layout.raise(id))),
             )
             .child(self.panel_header(id, origin, cx))
-            .when(!panel.collapsed, |card| card.child(panel_body(id, &chrome)))
+            .when(!panel.collapsed, |card| card.child(self.panel_body(id, &chrome, cx)))
             .into_any_element()
     }
 
@@ -109,17 +111,28 @@ impl Workspace {
             .child(controls.collapse.clone())
             .child(controls.close.clone())
     }
-}
 
-/// A placeholder until the panel has controls.
-fn panel_body(id: PanelId, chrome: &LumaChrome) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_h_0()
-        .p(px(12.0))
-        .border_t_1()
-        .border_color(chrome.border)
-        .when(!matches!(id, PanelId::Blank(_)), |body| {
-            body.child(div().text_color(chrome.muted_text).child(format!("{} will go here.", id.title())))
-        })
+    fn panel_body(&self, id: PanelId, chrome: &LumaChrome, cx: &Context<Self>) -> impl IntoElement {
+        let body = div().flex_1().min_h_0().p(px(12.0));
+        match id {
+            PanelId::Histogram => {
+                let counts = self.viewport.read(cx).histogram().cloned();
+                body.child(opencr_core::histogram_view::inline_histogram(&self.look, counts))
+            }
+            PanelId::ZoneSystem => body.child(self.zones.view(&self.look, self.viewport.read(cx).histogram().cloned())),
+            PanelId::OriginalImage => {
+                body.overflow_hidden().children(self.viewport.read(cx).original_thumbnail().map(|image| {
+                    gpui::img(image)
+                        .debug_selector(|| "original-thumbnail".into())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain)
+                }))
+            }
+            PanelId::Blank(_) => body,
+            _ => body
+                .border_t_1()
+                .border_color(chrome.border)
+                .child(div().text_color(chrome.muted_text).child(format!("{} will go here.", id.title()))),
+        }
+    }
 }

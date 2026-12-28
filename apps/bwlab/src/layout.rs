@@ -31,6 +31,7 @@ pub enum PanelId {
     History,
     OriginalImage,
     Histogram,
+    ZoneSystem,
     Sensitivity,
     LevelsCurves,
     Adjustments,
@@ -38,7 +39,7 @@ pub enum PanelId {
 }
 
 impl PanelId {
-    pub const BUILT_INS: [Self; 10] = [
+    pub const BUILT_INS: [Self; 11] = [
         Self::Masks,
         Self::Loupe,
         Self::Filters,
@@ -46,6 +47,7 @@ impl PanelId {
         Self::History,
         Self::OriginalImage,
         Self::Histogram,
+        Self::ZoneSystem,
         Self::Sensitivity,
         Self::LevelsCurves,
         Self::Adjustments,
@@ -61,6 +63,7 @@ impl PanelId {
             Self::History => "history".into(),
             Self::OriginalImage => "original-image".into(),
             Self::Histogram => "histogram".into(),
+            Self::ZoneSystem => "zone-system".into(),
             Self::Sensitivity => "sensitivity".into(),
             Self::LevelsCurves => "levels-curves".into(),
             Self::Adjustments => "adjustments".into(),
@@ -77,6 +80,7 @@ impl PanelId {
             Self::History => "History".into(),
             Self::OriginalImage => "Original Image".into(),
             Self::Histogram => "Histogram".into(),
+            Self::ZoneSystem => "Zone System".into(),
             Self::Sensitivity => "Sensitivity".into(),
             Self::LevelsCurves => "Levels & Curves".into(),
             Self::Adjustments => "Adjustments".into(),
@@ -95,9 +99,12 @@ impl PanelId {
     fn home_side(self) -> Option<Side> {
         match self {
             Self::Masks | Self::Loupe | Self::Presets | Self::History | Self::OriginalImage => Some(Side::Left),
-            Self::Filters | Self::Histogram | Self::Sensitivity | Self::LevelsCurves | Self::Adjustments => {
-                Some(Side::Right)
-            }
+            Self::Filters
+            | Self::Histogram
+            | Self::ZoneSystem
+            | Self::Sensitivity
+            | Self::LevelsCurves
+            | Self::Adjustments => Some(Side::Right),
             Self::Blank(_) => None,
         }
     }
@@ -115,6 +122,7 @@ impl PanelId {
         match self {
             Self::Masks | Self::Filters | Self::Presets | Self::History | Self::OriginalImage | Self::Blank(_) => 240.0,
             Self::Histogram | Self::Sensitivity => 160.0,
+            Self::ZoneSystem => 252.0,
             Self::Loupe | Self::LevelsCurves => 300.0,
             Self::Adjustments => 560.0,
         }

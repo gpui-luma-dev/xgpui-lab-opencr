@@ -9,6 +9,7 @@ mod style;
 mod tests;
 mod toolbar;
 mod tray;
+mod zones;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,6 +82,7 @@ pub(crate) struct Workspace {
     focus_scope: FocusHandle,
     viewport: Entity<Viewport>,
     controls: Controls,
+    zones: zones::ZoneSystem,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -120,7 +122,8 @@ impl Workspace {
         let focus_scope = cx.focus_handle();
         window.focus(&focus_scope, cx);
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
-        let viewport = cx.new(|_| Viewport::new(look.clone()).with_locked_center().with_jpeg_support());
+        let viewport =
+            cx.new(|_| Viewport::new(look.clone()).with_locked_center().with_jpeg_support().with_monochrome_default());
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
             viewport.set_fit_insets(fit_insets(), cx);
@@ -133,7 +136,9 @@ impl Workspace {
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
         let layout = Layout::default();
         let controls = Controls::new(&look, &layout, cx);
-        Self {
+        let zones = zones::ZoneSystem::new(&look, cx);
+        let workspace = Self {
+            zones,
             look,
             focus_scope,
             viewport,
@@ -149,7 +154,9 @@ impl Workspace {
             presets: (1..=12).map(|number| format!("Preset {number}").into()).collect(),
             #[cfg(target_os = "macos")]
             native_mode: None,
-        }
+        };
+        workspace.sync_photo_panels(cx);
+        workspace
     }
 
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -179,7 +186,26 @@ impl Workspace {
         self.sync_layout(cx);
     }
 
+    fn sync_photo_panels(&self, cx: &mut Context<Self>) {
+        let visible = |id| {
+            let panel = self.layout.panel(id);
+            !self.surround_hidden && self.full_screen.is_none() && !panel.hidden && !panel.collapsed
+        };
+        let zones = visible(PanelId::ZoneSystem);
+        let mask = if zones && self.zones.enabled {
+            self.zones.selected
+        } else {
+            Default::default()
+        };
+        self.viewport.update(cx, |view, cx| {
+            view.set_histogram_visible(zones || visible(PanelId::Histogram), cx);
+            view.set_zone_mask(mask, cx);
+            view.set_original_visible(visible(PanelId::OriginalImage), cx);
+        });
+    }
+
     fn sync_layout(&mut self, cx: &mut Context<Self>) {
+        self.sync_photo_panels(cx);
         for host in &mut self.hosts {
             host.sync(&self.layout, cx);
         }
@@ -261,6 +287,7 @@ impl Workspace {
 
     fn toggle_surround(&mut self, _: &ToggleSurround, _: &mut Window, cx: &mut Context<Self>) {
         self.surround_hidden = !self.surround_hidden;
+        self.sync_photo_panels(cx);
         cx.notify();
     }
 
@@ -280,6 +307,7 @@ impl Workspace {
                 self.full_screen = Some(FullScreen { entered_window });
             }
         }
+        self.sync_photo_panels(cx);
         let insets = if self.full_screen.is_some() {
             Default::default()
         } else {

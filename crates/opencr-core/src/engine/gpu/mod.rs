@@ -113,6 +113,13 @@ struct DemosaicParams {
     range: [f32; 4],
 }
 
+/// Physical viewport coordinate separating the as-shot and current grades.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Split {
+    Vertical(u32),
+    Horizontal(u32),
+}
+
 /// What the display pass shows: a window onto the working image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -163,6 +170,7 @@ struct Loaded {
     sensor: denoise::Sensor,
     denoise: denoise::Strength,
     display_bind: wgpu::BindGroup,
+    original_bind: wgpu::BindGroup,
     histogram_bind: wgpu::BindGroup,
     probe_bind: wgpu::BindGroup,
     /// Image pixels per counted cell, in each direction: about a megapixel of the whole image.
@@ -196,6 +204,8 @@ pub struct Develop {
     display: wgpu::RenderPipeline,
     display_layout: wgpu::BindGroupLayout,
     view_buffer: wgpu::Buffer,
+    original_buffer: wgpu::Buffer,
+    split: Option<Split>,
     histogram: HistogramPass,
     probe: ProbePass,
     denoiser: Denoiser,
@@ -203,6 +213,7 @@ pub struct Develop {
     lost: Arc<AtomicBool>,
     /// Draw nothing where the photo isn't, in place of the dark surround.
     clear_surround: bool,
+    zone_mask: super::histogram::Zones,
 }
 
 impl Develop {

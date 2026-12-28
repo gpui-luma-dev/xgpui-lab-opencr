@@ -1,0 +1,34 @@
+# How BW Lab schedules the histogram
+
+Follow a photo from **Open** to **Panels → Histogram**.
+
+1. [Viewport::open_path](../crates/opencr-core/src/viewport/mod.rs) clears the previous counts and sends decoding to GPUI's background executor. The UI installs the decoded photo and requests its first frame before requesting counts. A slow histogram cannot hold up decoding or installation of that photo.
+2. [Workspace::sync_histogram](../apps/bwlab/src/workspace/mod.rs) tells the viewport whether the plot is needed. A closed or collapsed panel, Shift-Tab, and photo-only full screen all suppress new jobs. A job already running may finish.
+3. [The viewport scheduler](../crates/opencr-core/src/viewport/histogram.rs) starts at most one job per viewport. The foreground task awaits its result, leaving the event loop free. Only the foreground task updates the cached counts and requests a redraw.
+4. [The plot](../crates/opencr-core/src/histogram_view.rs) draws four sets of 256 bins. Moving the panel, zooming, or hiding and revealing an unchanged plot reuses those counts.
+
+## Where the time goes
+
+An async block runs on whichever executor polls it. A long pixel loop inside a foreground task would still freeze input. Moving work off the UI thread helps responsiveness, while limiting the amount of work protects CPU, memory bandwidth and GPU time.
+
+- **JPEG** shares the decoded pixels through an Arc. [One background task](../crates/opencr-core/src/engine/histogram.rs) counts every pixel up to 262,144. Above that it picks one pixel in each of 262,144 equal portions of the raster. The sample is repeatable, but very rare highlights or shadows can be missed.
+- **DNG** uses the existing reduced-resolution [GPU pass](../crates/opencr-core/src/engine/gpu/display.rs). The UI prepares and submits commands. The GPU still shares time with rendering. A background task waits for the 4 KiB of bin counts.
+
+## If the photo changes mid-count
+
+Suppose A is running and B then C load before A finishes. The viewport clears the plot, marks A's result for discard and remembers that a count is due. When A finishes, the scheduler reads the current photo C. It holds no queued job for B. For edits to the same photo, intermediate counts can still appear during a drag, followed by a count using the latest settings.
+
+To measure the JPEG path headlessly, run `OPENCR_JPEG=/path/to/photo.jpg cargo test --locked -p opencr-core opens_jpeg -- --nocapture`. The timer starts after decoding with the histogram hidden and ends once the test executor settles after reveal. It excludes native window presentation.
+
+## Zone System mask
+
+Each swatch toggles one of eleven equal bands of displayed luminance. The channel buttons change the graph only. The checkmark hides or restores all selected bands together. Hiding the panel also hides the hatch.
+
+The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/zones.rs). It samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. During zoom the previous layer disappears until the latest matching layer is ready. Neither path counts the red stripes in the histogram.
+
+## BW Lab originals
+
+BW Lab starts each new file in neutral black and white. The main image, histogram and zone mask follow that conversion. The Original Image panel stays in color.
+
+- **JPEG** uses GPUI's grayscale draw flag for the main image. Both views reference the same decoded color frame. Sampling and hatching apply the same channel weights as GPUI to the encoded RGB values.
+- **DNG** starts with saturation at −1 in the existing RAW pipeline. Opening the Original Image panel submits one as-shot color render at up to 512 pixels on its longest edge. A background worker waits for the GPU and converts the result to the thumbnail's pixel format. Reopening the panel reuses that thumbnail. Opening another file drops the task that would publish the old one.
