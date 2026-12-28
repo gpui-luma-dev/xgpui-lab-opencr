@@ -29,10 +29,7 @@ fn paint_channel(
     stroke: bool,
     window: &mut Window,
 ) {
-    let peak = histogram.plot_peak();
-    if peak == 0 {
-        return;
-    }
+    let peak = histogram.plot_peak().max(1);
     let bins = &histogram.channels[channel];
     let mut path = if stroke {
         PathBuilder::stroke(px(1.0))
@@ -73,7 +70,6 @@ pub fn histogram_thumbnail(look: &Look, histogram: Option<Arc<Histogram>>) -> im
 
 fn plot(look: &Look, histogram: Option<Arc<Histogram>>) -> gpui::Div {
     let chrome = look.chrome();
-    let outline = chrome.body_text;
     div()
         .flex_none()
         .rounded(px(6.0))
@@ -81,18 +77,24 @@ fn plot(look: &Look, histogram: Option<Arc<Histogram>>) -> gpui::Div {
         .border_color(chrome.border)
         .bg(chrome.content_background)
         .overflow_hidden()
-        .child(
-            canvas(
-                |bounds, _, _| bounds,
-                move |_, bounds, window, _| {
-                    let Some(histogram) = &histogram else { return };
-                    // Overlapping translucent fills for red, green and blue, then the luma outline.
-                    for (channel, hue) in [(0, 0.0), (1, 0.36), (2, 0.62)] {
-                        paint_channel(&histogram, channel, bounds, hsla(hue, 0.8, 0.55, 0.45), false, window);
-                    }
-                    paint_channel(&histogram, 3, bounds, hsla(outline.h, outline.s, outline.l, 0.75), true, window);
-                },
-            )
-            .size_full(),
+        .child(inline_histogram(look, histogram))
+}
+
+/// A borderless plot for panels that already provide their own surface.
+pub fn inline_histogram(look: &Look, histogram: Option<Arc<Histogram>>) -> impl IntoElement {
+    let outline = look.chrome().body_text;
+    div().size_full().debug_selector(|| "histogram-plot".into()).child(
+        canvas(
+            |bounds, _, _| bounds,
+            move |_, bounds, window, _| {
+                let Some(histogram) = &histogram else { return };
+                // Overlapping translucent fills for red, green and blue, then the luma outline.
+                for (channel, hue) in [(0, 0.0), (1, 0.36), (2, 0.62)] {
+                    paint_channel(&histogram, channel, bounds, hsla(hue, 0.8, 0.55, 0.45), false, window);
+                }
+                paint_channel(&histogram, 3, bounds, hsla(outline.h, outline.s, outline.l, 0.75), true, window);
+            },
         )
+        .size_full(),
+    )
 }

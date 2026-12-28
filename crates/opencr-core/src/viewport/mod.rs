@@ -22,12 +22,12 @@ use crate::engine::{
     decode::{self, RawFrame},
     geometry::{Geometry, Handle, Orientation, Rect},
     gpu::{DemosaicMethod, Develop, Overlay, Probe, View},
-    histogram::Histogram,
     present::Presenter,
 };
 use crate::theme::LookExt;
 
 mod camera;
+mod histogram;
 mod jpeg;
 mod crop;
 
@@ -102,10 +102,7 @@ pub struct Viewport {
     picking: bool,
     pick_task: Option<Task<()>>,
     as_shot: Option<WhiteBalance>,
-    histogram: Option<Arc<Histogram>>,
-    histogram_task: Option<Task<()>>,
-    /// The adjustments changed while a histogram was in flight, so another is due.
-    histogram_stale: bool,
+    histogram: histogram::Meter,
     /// The viewport in physical pixels.
     extent: [u32; 2],
     bounds: Bounds<Pixels>,
@@ -147,9 +144,7 @@ impl Viewport {
             picking: false,
             pick_task: None,
             as_shot: None,
-            histogram: None,
-            histogram_task: None,
-            histogram_stale: false,
+            histogram: Default::default(),
             extent: [0, 0],
             bounds: Bounds::default(),
             scale: 1.0,
@@ -454,42 +449,6 @@ impl Viewport {
         adjust
     }
 
-    /// The histogram of the image as displayed, once one has been counted.
-    pub fn histogram(&self) -> Option<&Arc<Histogram>> {
-        self.histogram.as_ref()
-    }
-
-    /// Count the histogram for the current adjustments. Requests made while one is in flight
-    /// coalesce into a single follow-up, so dragging a slider never queues a backlog.
-    fn request_histogram(&mut self, cx: &mut Context<Self>) {
-        if self.histogram_task.is_some() {
-            self.histogram_stale = true;
-            return;
-        }
-        let Some(develop) = &self.develop else { return };
-        let job = match develop.start_histogram(self.shown_adjustments()) {
-            Ok(job) => job,
-            Err(error) => {
-                log::warn!("histogram unavailable: {error:#}");
-                return;
-            }
-        };
-        self.histogram_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { job.wait() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.histogram_task = None;
-                match result {
-                    Ok(histogram) => this.histogram = Some(Arc::new(histogram)),
-                    Err(error) => log::warn!("histogram readback failed: {error:#}"),
-                }
-                cx.notify();
-                if std::mem::take(&mut this.histogram_stale) {
-                    this.request_histogram(cx);
-                }
-            });
-        }));
-    }
-
     /// Back to the file as shot: as-shot white balance, no exposure or contrast.
     pub fn reset_adjustments(&mut self, cx: &mut Context<Self>) {
         self.crop_ratio = None;
@@ -510,6 +469,7 @@ impl Viewport {
     /// Decode on the background executor, then install the photo on this thread.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
+        self.histogram.invalidate_photo();
         self.state = State::Loading(name.clone());
         self.render_error = None;
         self.file_name = Some(name.clone());
@@ -562,9 +522,6 @@ impl Viewport {
                 (develop.image_size().expect("loaded above"), frame.label.into(), None)
             }
             Photo::Jpeg(jpeg) => {
-                self.histogram_task = None;
-                self.histogram_stale = false;
-                self.histogram = None;
                 self.surface.lock().unwrap_or_else(|error| error.into_inner()).take();
                 self.retry.store(false, Ordering::Release);
                 self.presenter = Presenter::default();

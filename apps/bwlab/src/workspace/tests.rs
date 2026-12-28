@@ -573,3 +573,20 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
     click(&mut cx, "menu-row-reset-layout");
     window.update(&mut cx, |this, _, _| assert_eq!(this.layout, Layout::default())).unwrap();
 }
+
+#[test]
+fn histogram_plot_follows_panel_visibility() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    assert!(cx.debug_bounds("histogram-plot").is_none());
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-histogram");
+    let plot = cx.debug_bounds("histogram-plot").unwrap();
+    assert!(plot.size.height >= px(90.0));
+    click(&mut cx, "histogram-collapse");
+    assert!(cx.debug_bounds("histogram-plot").is_none());
+    click(&mut cx, "histogram-collapse");
+    assert!(cx.debug_bounds("histogram-plot").is_some());
+    click(&mut cx, "histogram-close");
+    assert!(cx.debug_bounds("histogram-plot").is_none());
+}

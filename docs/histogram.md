@@ -1,0 +1,21 @@
+# How BW Lab schedules the histogram
+
+Follow a photo from **Open** to **Panels → Histogram**.
+
+1. [Viewport::open_path](../crates/opencr-core/src/viewport/mod.rs) clears the previous counts and sends decoding to GPUI's background executor. The UI installs the decoded photo and requests its first frame before requesting counts. A slow histogram cannot hold up decoding or installation of that photo.
+2. [Workspace::sync_histogram](../apps/bwlab/src/workspace/mod.rs) tells the viewport whether the plot is needed. A closed or collapsed panel, Shift-Tab, and photo-only full screen all suppress new jobs. A job already running may finish.
+3. [The viewport scheduler](../crates/opencr-core/src/viewport/histogram.rs) starts at most one job per viewport. The foreground task awaits its result, leaving the event loop free. Only the foreground task updates the cached counts and requests a redraw.
+4. [The plot](../crates/opencr-core/src/histogram_view.rs) draws four sets of 256 bins. Moving the panel, zooming, or hiding and revealing an unchanged plot reuses those counts.
+
+## Where the time goes
+
+An async block runs on whichever executor polls it. A long pixel loop inside a foreground task would still freeze input. Moving work off the UI thread helps responsiveness, while limiting the amount of work protects CPU, memory bandwidth and GPU time.
+
+- **JPEG** shares the decoded pixels through an Arc. [One background task](../crates/opencr-core/src/engine/histogram.rs) counts every pixel up to 262,144. Above that it picks one pixel in each of 262,144 equal portions of the raster. The sample is repeatable, but very rare highlights or shadows can be missed.
+- **DNG** uses the existing reduced-resolution [GPU pass](../crates/opencr-core/src/engine/gpu/display.rs). The UI prepares and submits commands. The GPU still shares time with rendering. A background task waits for the 4 KiB of bin counts.
+
+## If the photo changes mid-count
+
+Suppose A is running and B then C load before A finishes. The viewport clears the plot, marks A's result for discard and remembers that a count is due. When A finishes, the scheduler reads the current photo C. It holds no queued job for B. For edits to the same photo, intermediate counts can still appear during a drag, followed by a count using the latest settings.
+
+To measure the JPEG path headlessly, run `OPENCR_JPEG=/path/to/photo.jpg cargo test --locked -p opencr-core opens_jpeg -- --nocapture`. The timer starts after decoding with the histogram hidden and ends once the test executor settles after reveal. It excludes native window presentation.

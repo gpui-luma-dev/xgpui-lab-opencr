@@ -45,19 +45,31 @@ mod tests {
         let (view, cx) = app.add_window_view(|_, _| {
             Viewport::new(crate::theme::default_look()).with_locked_center().with_jpeg_support()
         });
-        view.update(cx, |viewport, cx| viewport.open_path(path.clone(), cx));
+        view.update(cx, |viewport, cx| {
+            viewport.set_histogram_visible(false, cx);
+            viewport.open_path(path.clone(), cx);
+        });
+        cx.run_until_parked();
+        let start = std::time::Instant::now();
+        view.update(cx, |viewport, cx| {
+            assert!(viewport.histogram().is_none());
+            viewport.set_histogram_visible(true, cx);
+            assert!(viewport.histogram().is_none(), "counting must not block the UI");
+        });
         cx.run_until_parked();
         cx.read(|cx| {
             let viewport = view.read(cx);
             assert!(matches!(viewport.state(), State::Ready { .. }), "{:?}", viewport.state());
             let jpeg = viewport.jpeg.as_ref().unwrap();
             assert_eq!(viewport.shown_size(), Some(jpeg.size));
+            let samples = viewport.histogram().unwrap().total();
             if fixture.is_none() {
+                assert_eq!(samples, 96);
                 assert_eq!(jpeg.size, [12, 8]);
                 let pixel = jpeg.image.as_bytes(0).unwrap();
                 assert!(pixel[0] < 15 && pixel[2] > 230 && pixel[3] == 255);
             } else {
-                eprintln!("Loaded JPEG at {:?}", jpeg.size);
+                eprintln!("JPEG {:?}, {samples} histogram samples in {:?}", jpeg.size, start.elapsed());
             }
         });
         if fixture.is_none() {

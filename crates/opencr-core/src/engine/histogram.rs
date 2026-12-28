@@ -10,7 +10,44 @@ pub struct Histogram {
     pub channels: [[u32; BINS]; CHANNELS],
 }
 
+const SAMPLE_LIMIT: usize = 256 * 1024;
+
 impl Histogram {
+    /// One sample per equal portion of the raster, or every pixel for small photos.
+    /// Jitter within each portion so repeating textures do not alias with a fixed stride.
+    pub(crate) fn sample_bgra(bytes: &[u8]) -> Self {
+        let pixels = bytes.len() / 4;
+        let samples = pixels.min(SAMPLE_LIMIT);
+        let mut channels = [[0; BINS]; CHANNELS];
+        let linear: [f32; BINS] = std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let mut seed = 1_u32;
+        let mut start = 0;
+        for i in 1..=samples {
+            let end = (i as u64 * pixels as u64 / samples as u64) as usize;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let offset = ((u64::from(seed) * (end - start) as u64) >> 32) as usize;
+            let index = (start + offset) * 4;
+            start = end;
+            let b = bytes[index] as usize;
+            let g = bytes[index + 1] as usize;
+            let r = bytes[index + 2] as usize;
+            // Match the RAW shader: weight in linear light, then encode for the display axis.
+            let y = 0.2126 * linear[r] + 0.7152 * linear[g] + 0.0722 * linear[b];
+            channels[0][r] += 1;
+            channels[1][g] += 1;
+            channels[2][b] += 1;
+            channels[3][bin_of(y)] += 1;
+        }
+        Self { channels }
+    }
+
     pub fn from_flat(counts: &[u32]) -> Option<Self> {
         if counts.len() != BINS * CHANNELS {
             return None;
@@ -33,7 +70,6 @@ impl Histogram {
 
 /// The bin of a displayed linear value: sRGB-encode it, so the axis follows perception, then round.
 /// The CPU twin of `bin_of` in `histogram.wgsl`, for checking the GPU's counts.
-#[cfg(test)]
 pub fn bin_of(linear: f32) -> usize {
     let c = linear.clamp(0.0, 1.0);
     let encoded = if c <= 0.0031308 {
@@ -47,6 +83,29 @@ pub fn bin_of(linear: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpeg_counts_rgb_and_linear_light_luma() {
+        let counts = Histogram::sample_bgra(&[0, 0, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(counts.total(), 3);
+        assert_eq!(counts.channels[0][255], 2);
+        assert_eq!(counts.channels[1][255], 1);
+        assert_eq!(counts.channels[2][255], 1);
+        for bin in [0, 127, 255] {
+            assert_eq!(counts.channels[3][bin], 1);
+        }
+    }
+
+    #[test]
+    fn large_jpegs_have_a_fixed_budget_spread_across_the_photo() {
+        let mut bytes = vec![0; SAMPLE_LIMIT * 4 * 8];
+        bytes[SAMPLE_LIMIT * 4 * 4..].fill(255);
+        let counts = Histogram::sample_bgra(&bytes);
+        for bins in counts.channels {
+            assert_eq!(bins[0] as usize, SAMPLE_LIMIT / 2);
+            assert_eq!(bins[255] as usize, SAMPLE_LIMIT / 2);
+        }
+    }
 
     #[test]
     fn binning_is_monotonic_covers_both_ends_and_clamps() {

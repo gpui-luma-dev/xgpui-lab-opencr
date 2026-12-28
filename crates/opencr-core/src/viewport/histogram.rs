@@ -1,0 +1,132 @@
+//! One histogram worker per viewport. Only the foreground task touches viewport state.
+//! A pending request carries no pixels or settings: it always reads the latest photo when started.
+use std::sync::Arc;
+
+use gpui::{Context, Task};
+
+use super::{State, Viewport};
+use crate::engine::histogram::Histogram;
+
+#[derive(Default)]
+pub(super) struct Meter {
+    hidden: bool,
+    counts: Option<Arc<Histogram>>,
+    task: Option<Task<()>>,
+    dirty: bool,
+    // Same-photo edits can show intermediate results during a slider drag. Different photos cannot.
+    discard_result: bool,
+}
+
+impl Meter {
+    pub(super) fn invalidate_photo(&mut self) {
+        self.counts = None;
+        // A submitted GPU pass cannot be recalled. Keep its slot until it finishes and ignore its result.
+        self.discard_result = self.task.is_some();
+        self.dirty = true;
+    }
+}
+
+impl Viewport {
+    pub fn histogram(&self) -> Option<&Arc<Histogram>> {
+        self.histogram.counts.as_ref()
+    }
+
+    /// Workspaces with a permanently visible plot need no visibility updates.
+    pub fn set_histogram_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.histogram.hidden = !visible;
+        self.start_histogram_if_needed(cx);
+    }
+
+    pub(super) fn request_histogram(&mut self, cx: &mut Context<Self>) {
+        self.histogram.dirty = true;
+        self.start_histogram_if_needed(cx);
+    }
+
+    fn start_histogram_if_needed(&mut self, cx: &mut Context<Self>) {
+        let meter = &self.histogram;
+        if meter.hidden || !meter.dirty || meter.task.is_some() || !matches!(self.state, State::Ready { .. }) {
+            return;
+        }
+
+        self.histogram.dirty = false;
+        let worker = if let Some(jpeg) = &self.jpeg {
+            // Share the decoded frame. Never copy or decode the full image for the plot.
+            let image = jpeg.image.clone();
+            cx.background_executor().spawn(async move {
+                Ok(Histogram::sample_bgra(image.as_bytes(0).expect("decoded JPEG has one frame")))
+            })
+        } else if let Some(develop) = &self.develop {
+            let job = match develop.start_histogram(self.shown_adjustments()) {
+                Ok(job) => job,
+                Err(error) => {
+                    log::warn!("histogram unavailable: {error:#}");
+                    return;
+                }
+            };
+            cx.background_executor().spawn(async move { job.wait() })
+        } else {
+            return;
+        };
+
+        self.histogram.task = Some(cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.histogram.task = None;
+                if std::mem::take(&mut this.histogram.discard_result) {
+                    this.start_histogram_if_needed(cx);
+                    return;
+                }
+                match result {
+                    Ok(counts) => {
+                        this.histogram.counts = Some(Arc::new(counts));
+                        if !this.histogram.hidden {
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => log::warn!("histogram failed: {error:#}"),
+                }
+                this.start_histogram_if_needed(cx);
+            });
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::{Photo, jpeg::Jpeg};
+    use gpui::RenderImage;
+    use image::{Frame, Rgba, RgbaImage};
+
+    #[test]
+    fn switching_photos_while_busy_discards_the_old_result_and_caches_the_latest() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| xgpui_luma::init(cx).unwrap());
+        let (view, cx) = app.add_window_view(|_, _| Viewport::new(crate::theme::default_look()).with_jpeg_support());
+        view.update(cx, |viewport, cx| {
+            for value in [20, 100, 240] {
+                let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([value, value, value, 255])));
+                let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
+                viewport.histogram.invalidate_photo();
+                viewport.install(Photo::Jpeg(jpeg), cx).unwrap();
+                viewport.request_histogram(cx);
+                assert!(viewport.histogram.task.is_some());
+                assert_eq!(viewport.histogram.dirty, value != 20);
+            }
+            viewport.set_histogram_visible(false, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewport, cx| {
+            assert!(viewport.histogram().is_none());
+            assert!(viewport.histogram.task.is_none());
+            viewport.set_histogram_visible(true, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewport, cx| {
+            assert_eq!(viewport.histogram().unwrap().channels[3][240], 1);
+            viewport.set_histogram_visible(false, cx);
+            viewport.set_histogram_visible(true, cx);
+            assert!(viewport.histogram.task.is_none());
+        });
+    }
+}
