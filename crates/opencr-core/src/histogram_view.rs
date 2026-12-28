@@ -21,16 +21,16 @@ fn plot_point(bounds: Bounds<Pixels>, bin: usize, count: u32, peak: u32) -> gpui
     )
 }
 
-fn paint_channel(
-    histogram: &Histogram,
-    channel: usize,
+/// Draw one channel with a caller-selected vertical scale. RGB overlays share a peak.
+pub fn paint_channel(
+    bins: &[u32; BINS],
+    peak: u32,
     bounds: Bounds<Pixels>,
     color: gpui::Hsla,
     stroke: bool,
     window: &mut Window,
 ) {
-    let peak = histogram.plot_peak().max(1);
-    let bins = &histogram.channels[channel];
+    let peak = peak.max(1);
     let mut path = if stroke {
         PathBuilder::stroke(px(1.0))
     } else {
@@ -88,11 +88,26 @@ pub fn inline_histogram(look: &Look, histogram: Option<Arc<Histogram>>) -> impl 
             |bounds, _, _| bounds,
             move |_, bounds, window, _| {
                 let Some(histogram) = &histogram else { return };
+                let peak = histogram.plot_peak();
                 // Overlapping translucent fills for red, green and blue, then the luma outline.
                 for (channel, hue) in [(0, 0.0), (1, 0.36), (2, 0.62)] {
-                    paint_channel(&histogram, channel, bounds, hsla(hue, 0.8, 0.55, 0.45), false, window);
+                    paint_channel(
+                        &histogram.channels[channel],
+                        peak,
+                        bounds,
+                        hsla(hue, 0.8, 0.55, 0.45),
+                        false,
+                        window,
+                    );
                 }
-                paint_channel(&histogram, 3, bounds, hsla(outline.h, outline.s, outline.l, 0.75), true, window);
+                paint_channel(
+                    &histogram.channels[3],
+                    peak,
+                    bounds,
+                    hsla(outline.h, outline.s, outline.l, 0.75),
+                    true,
+                    window,
+                );
             },
         )
         .size_full(),

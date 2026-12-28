@@ -117,6 +117,7 @@ impl Workspace {
                 let counts = self.viewport.read(cx).histogram().cloned();
                 body.child(opencr_core::histogram_view::inline_histogram(&self.look, counts))
             }
+            PanelId::ZoneSystem => body.child(self.zones.view(&self.look, self.viewport.read(cx).histogram().cloned())),
             PanelId::Blank(_) => body,
             _ => body
                 .border_t_1()

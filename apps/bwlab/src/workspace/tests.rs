@@ -590,3 +590,56 @@ fn histogram_plot_follows_panel_visibility() {
     click(&mut cx, "histogram-close");
     assert!(cx.debug_bounds("histogram-plot").is_none());
 }
+
+#[test]
+fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
+    use super::zones::Channel;
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let state =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, _| (this.zones.channel, this.zones.zone)).unwrap();
+    let photo = cx.debug_bounds("photo").unwrap();
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-zone-system");
+    assert_eq!(state(&mut cx), (Channel::Luma, None));
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.panel_command(PanelId::ZoneSystem, "left", cx);
+            if let Some(path) = std::env::var_os("OPENCR_JPEG") {
+                this.open_path(path.into(), cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let counts = |cx: &mut VisualTestContext| {
+        window.update(cx, |this, _, cx| this.viewport.read(cx).histogram().cloned()).unwrap()
+    };
+    let cached = counts(&mut cx);
+    assert_eq!(cached.is_some(), std::env::var_os("OPENCR_JPEG").is_some());
+    let plot = cx.debug_bounds("zone-plot").unwrap();
+    let first = cx.debug_bounds("zone-all").unwrap();
+    let last = cx.debug_bounds("zone-10").unwrap();
+    assert!(first.left() >= plot.left() && last.right() <= plot.right(), "{first:?} {last:?} {plot:?}");
+    assert!(plot.size.height > px(110.0), "{plot:?}");
+    click(&mut cx, "zone-5");
+    for (id, channel) in [
+        ("zone-RGB", Channel::Rgb),
+        ("zone-R", Channel::Red),
+        ("zone-G", Channel::Green),
+        ("zone-B", Channel::Blue),
+        ("zone-L", Channel::Luma),
+    ] {
+        click(&mut cx, id);
+        assert_eq!(state(&mut cx), (channel, Some(5)));
+    }
+    click(&mut cx, "zone-all");
+    assert_eq!(state(&mut cx), (Channel::Luma, None));
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-histogram");
+    assert!(cx.debug_bounds("histogram-plot").is_some());
+    assert!(cx.debug_bounds("zone-plot").is_some());
+    if let Some(cached) = cached {
+        assert!(Arc::ptr_eq(&cached, &counts(&mut cx).unwrap()));
+    }
+    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
+}

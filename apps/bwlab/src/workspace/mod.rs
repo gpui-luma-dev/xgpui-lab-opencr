@@ -9,6 +9,7 @@ mod style;
 mod tests;
 mod toolbar;
 mod tray;
+mod zones;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,6 +82,7 @@ pub(crate) struct Workspace {
     focus_scope: FocusHandle,
     viewport: Entity<Viewport>,
     controls: Controls,
+    zones: zones::ZoneSystem,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -133,7 +135,9 @@ impl Workspace {
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
         let layout = Layout::default();
         let controls = Controls::new(&look, &layout, cx);
+        let zones = zones::ZoneSystem::new(&look, cx);
         let workspace = Self {
+            zones,
             look,
             focus_scope,
             viewport,
@@ -182,8 +186,12 @@ impl Workspace {
     }
 
     fn sync_histogram(&self, cx: &mut Context<Self>) {
-        let panel = self.layout.panel(PanelId::Histogram);
-        let visible = !panel.hidden && !panel.collapsed && !self.surround_hidden && self.full_screen.is_none();
+        let visible = !self.surround_hidden
+            && self.full_screen.is_none()
+            && [PanelId::Histogram, PanelId::ZoneSystem].into_iter().any(|id| {
+                let panel = self.layout.panel(id);
+                !panel.hidden && !panel.collapsed
+            });
         self.viewport.update(cx, |view, cx| view.set_histogram_visible(visible, cx));
     }
 
