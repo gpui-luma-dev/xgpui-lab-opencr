@@ -131,19 +131,21 @@ impl Viewport {
             Bounds::from_corners(self.window_point([0.0, 0.0]).unwrap(), self.window_point([1.0, 1.0]).unwrap());
         // Clip at compositing time to preserve identical sampling coordinates on both sides.
         let paint = |window: &mut Window, current: bool| {
+            let overview = self.jpeg_preview.overview.as_ref().filter(|_| current);
             if let Err(error) = window.paint_image(
                 bounds,
                 image,
                 Default::default(),
-                jpeg.image.clone(),
+                overview.unwrap_or(&jpeg.image).clone(),
                 0,
-                current && self.jpeg_grayscale(),
+                current && overview.is_none() && self.jpeg_grayscale(),
             ) {
                 log::error!("painting JPEG: {error:#}");
             }
             if current
-                && let Some(mask) = &self.jpeg_preview.image
-                && let Err(error) = window.paint_image(bounds, bounds, Default::default(), mask.clone(), 0, false)
+                && let Some((target, mask)) = self.jpeg_overlay(bounds)
+                && let Err(error) =
+                    window.paint_image(bounds.intersect(&image), target, Default::default(), mask, 0, false)
             {
                 log::error!("painting JPEG preview: {error:#}");
             }

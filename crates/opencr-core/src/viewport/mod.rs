@@ -32,6 +32,7 @@ mod histogram;
 mod jpeg;
 mod original;
 mod jpeg_preview;
+mod jpeg_mips;
 mod crop;
 
 pub use camera::Camera;
@@ -558,6 +559,7 @@ impl Viewport {
         if let Some(previous) = self.jpeg.take() {
             cx.drop_image(previous.image, None);
         }
+        self.jpeg_preview.mips = Arc::default();
         self.jpeg = jpeg;
         self.levels = Default::default();
         self.source = size;

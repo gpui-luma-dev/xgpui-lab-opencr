@@ -4169,6 +4169,7 @@ dependencies = [
  "xgpui-luma",
  "xgpui-luma-color",
  "xgpui-luma-look-radix",
+ "xgpui-media",
 ]
 
 [[package]]
@@ -7623,6 +7624,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "xgpui-media"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd324a0f5f3600d69373b862a51ee235027bbf02835df94c70f768119a00c4"
+dependencies = [
+ "anyhow",
+ "half",
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "refineable-gpui-unofficial",
+ "xgpui",
+ "xgpui-apple",
+ "xgpui-color",
+ "xgpui-shader",
+ "xgpui-windows",
+]
+
+[[package]]
 name = "xgpui-platform"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7635,6 +7655,29 @@ dependencies = [
  "xgpui-linux",
  "xgpui-macos",
  "xgpui-web",
+ "xgpui-windows",
+]
+
+[[package]]
+name = "xgpui-shader"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bd7d0dc92bff8449a941f24961882bd16efef1ee17d971900390ac0910e6639"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "naga",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "refineable-gpui-unofficial",
+ "serde",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "windows 0.62.2",
+ "xgpui",
+ "xgpui-apple",
+ "xgpui-curve",
  "xgpui-windows",
 ]
 

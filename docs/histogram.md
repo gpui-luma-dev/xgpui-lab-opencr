@@ -24,7 +24,7 @@ To measure the JPEG path headlessly, run `OPENCR_JPEG=/path/to/photo.jpg cargo t
 
 Each swatch toggles one of eleven equal bands of displayed luminance. The channel buttons change the graph only. The checkmark hides or restores all selected bands together. Hiding the panel also hides the hatch.
 
-The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/jpeg_preview.rs). With neutral Levels it samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. During zoom the previous layer disappears until the latest matching layer is ready. Neither path counts the red stripes in the histogram.
+The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/jpeg_preview.rs). With neutral Levels it samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. With neutral Levels the hatch layer disappears during zoom until the latest matching layer is ready. Neither path counts the red stripes in the histogram.
 
 ## BW Lab originals
 
@@ -39,7 +39,9 @@ Levels adjusts encoded display tones. The planned film characteristic curve oper
 
 The panel keeps its input histogram fixed while you drag. Luma Plot draws the luminance area and grid. Luma buttons handle dragging and keyboard input. Five ordered points define the adjustment. In `xgpui-curve`, `FunctionalCurve::monotone` evaluates those points and `SeriesCurve::MonotoneX` draws the corresponding cubic segments. The graph and pointer input share one transform. Moving black or white holds the output at the endpoint beyond that point.
 
-The engine samples the full display range at 256 positions. DNGs cache the float table across camera and divider changes. The display shader interpolates between entries before zone hatching. JPEGs use rounded byte values on the zone worker with a cache of visible grayscale values capped at 1920 pixels on the longer side. Changing the camera invalidates that cache.
+The engine samples the full display range at 256 positions. DNGs cache the float table across camera and divider changes. The display shader interpolates between entries before zone hatching. JPEGs use rounded byte values on the zone worker with a cache of visible grayscale values capped at 1920 pixels on the longer side. Changing the camera invalidates the visible samples. The background worker keeps a separate XGPUI Media mip chain for the photo. It reduces larger sources to at most 1920 pixels on the long side before building the chain and blends back to the full source for close views.
+
+While zooming with Levels active, the last adjusted frame follows the camera. An adjusted overview under that frame covers newly visible edges until the worker supplies fresh detail. Compare still draws the original from the untouched JPEG.
 
 The Histogram and Zone System panels estimate the adjusted tonal distribution from cached input counts. Each bin represents a range of tones. The engine locates each output bin boundary in the float table and apportions the input counts at that boundary. Rounding the running total preserves the sample count. This avoids artificial gaps when Levels stretches a range and avoids a photo-wide scan during a drag.
 
