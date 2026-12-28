@@ -306,3 +306,38 @@ fn scene(x: u32, y: u32, color: u32) -> f32 {
         0.3 + 0.1 * (0.2 * x).sin() * (0.15 * y).cos() + 0.4 * step(x + 0.4 * y - 40.0) + 0.3 * step(0.7 * x - y + 5.0);
     structure * [1.0, 0.8, 0.6][color as usize]
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn comparison_splits_the_same_camera_and_keeps_hatching_on_the_edit() {
+    use super::{gpu::Split, histogram::Zones};
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, scene)).unwrap();
+    let original = View {
+        viewport: [95, 81],
+        center: [52.0, 60.0],
+        zoom: 1.25,
+        adjust: Adjustments::as_shot(develop.as_shot_white()),
+        overlay: None,
+    };
+    let edit = View { adjust: Adjustments { saturation: -1.0, exposure: 0.5, ..original.adjust }, ..original };
+    let before = draw(&develop, &original);
+    let mut zones = Zones::default();
+    for i in 0..Zones::COUNT {
+        zones.toggle(i);
+    }
+    develop.set_zone_mask(zones);
+    let after = draw(&develop, &edit);
+    assert_ne!(before, after);
+    for split in [Split::Vertical(37), Split::Horizontal(49), Split::Vertical(0), Split::Vertical(95)] {
+        develop.set_split(Some(split));
+        let combined = draw(&develop, &edit);
+        for (i, pixel) in combined.iter().enumerate() {
+            let first = match split {
+                Split::Vertical(x) => i % 95 < x as usize,
+                Split::Horizontal(y) => i / 95 < y as usize,
+            };
+            assert_eq!(*pixel, if first { before[i] } else { after[i] }, "{split:?} pixel {i}");
+        }
+    }
+}

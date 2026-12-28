@@ -18,7 +18,7 @@ use super::toolbar::{self, BUTTON};
 use super::Workspace;
 use crate::layout::{Layout, PanelId};
 
-/// The toolbar's tools, in order. Nothing is behind them yet.
+/// The toolbar's tools, in order.
 const TOOLS: [(&str, Icon); 6] = [
     ("tool-pan", Icon::Hand),
     ("tool-compare", Icon::Columns2),
@@ -107,7 +107,35 @@ impl Controls {
 
         let toolbar_held = Flag::default();
         let toolbar_grip = move_handle("toolbar-grip", Movable::Toolbar, toolbar::GRIP, toolbar_held.clone(), look, cx);
-        let tools = TOOLS.map(|(id, icon)| icon_button(id, icon, look).enabled(id != "tool-pan").spawn(cx)).into();
+        let tools = TOOLS
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, icon))| {
+                let button = icon_button(id, icon, look);
+                if id != "tool-compare" {
+                    return button.enabled(id != "tool-pan").spawn(cx);
+                }
+                let active = Flag::default();
+                let selected = active.clone();
+                let colors = look.clone();
+                button
+                    .content(move |model, _| {
+                        let color = if selected.get() {
+                            colors.resolve_step(radix::ScaleFamily::Color, 11).hsla()
+                        } else {
+                            model.foreground()
+                        };
+                        lucide_icon(icon, color, model.icon_size())
+                    })
+                    .on_activate(cx, move |this: &mut Workspace, cx| {
+                        use xgpui_luma::controls::dock_splitter::SplitterOrientation;
+                        let comparing =
+                            this.viewport.update(cx, |view, cx| view.toggle_compare(SplitterOrientation::Vertical, cx));
+                        active.set(comparing, &this.controls.tools[index], cx);
+                    })
+                    .spawn(cx)
+            })
+            .collect();
 
         let presets_open = Flag::default();
         let chevron = presets_open.clone();

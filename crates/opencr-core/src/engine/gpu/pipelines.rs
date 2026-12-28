@@ -405,12 +405,16 @@ impl Develop {
                 }),
             }
         };
-        let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("opencr view"),
-            size: std::mem::size_of::<ViewParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let view_buffer = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("opencr view"),
+                size: std::mem::size_of::<ViewParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let original_buffer = view_buffer();
+        let view_buffer = view_buffer();
         let denoiser = Denoiser::new(&device);
         if let Some(error) = pollster::block_on(errors.pop()) {
             anyhow::bail!("opencr pipelines: {error}");
@@ -431,6 +435,8 @@ impl Develop {
             display,
             display_layout,
             view_buffer,
+            original_buffer,
+            split: None,
             histogram,
             probe,
             denoiser,

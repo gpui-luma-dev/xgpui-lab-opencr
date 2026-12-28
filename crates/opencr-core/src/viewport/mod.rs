@@ -27,6 +27,7 @@ use crate::engine::{
 use crate::theme::LookExt;
 
 mod camera;
+mod compare;
 mod histogram;
 mod jpeg;
 mod original;
@@ -58,6 +59,7 @@ enum Photo {
 }
 
 pub struct Viewport {
+    compare: Option<compare::Comparison>,
     allow_jpeg: bool,
     monochrome: bool,
     original: original::Original,
@@ -120,6 +122,7 @@ impl Viewport {
     pub fn new(look: Arc<Look>) -> Self {
         Self {
             look,
+            compare: None,
             allow_jpeg: false,
             monochrome: false,
             original: Default::default(),
@@ -614,12 +617,14 @@ impl Viewport {
         };
         self.refresh_zone_mask(zones, cx);
         let adjust = self.drawn_adjustments();
+        let split = self.divider().map(|divider| divider.physical(self.scale));
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
             return;
         };
         // The comparison shows the file as it opened, with no mask over it.
         let overlay = self.overlay.filter(|_| !self.show_original);
         let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
+        develop.set_split(split);
         develop.set_zone_mask(zones);
         develop.set_clear_surround(self.clear_surround);
         match self.presenter.render(develop, &view) {
@@ -762,25 +767,7 @@ impl Render for Viewport {
                     move |bounds, _, window, cx| {
                         let viewport = painting.read(cx);
                         if let Some(jpeg) = &viewport.jpeg {
-                            let origin = viewport.window_point([0.0, 0.0]).unwrap();
-                            let end = viewport.window_point([1.0, 1.0]).unwrap();
-                            let image_bounds = Bounds::from_corners(origin, end);
-                            if let Err(error) = window.paint_image(
-                                bounds,
-                                image_bounds,
-                                Default::default(),
-                                jpeg.image.clone(),
-                                0,
-                                viewport.jpeg_grayscale(),
-                            ) {
-                                log::error!("painting JPEG: {error:#}");
-                            }
-                            if let Some(mask) = &viewport.zone_mask.image
-                                && let Err(error) =
-                                    window.paint_image(bounds, bounds, Default::default(), mask.clone(), 0, false)
-                            {
-                                log::error!("painting zone mask: {error:#}");
-                            }
+                            viewport.paint_jpeg(jpeg, bounds, window);
                             return;
                         }
                         let current = surface.lock().unwrap_or_else(|error| error.into_inner()).clone();
@@ -801,6 +788,7 @@ impl Render for Viewport {
                 .absolute()
                 .size_full(),
             )
+            .children(self.compare_handle())
             .children(self.show_status.then(|| {
                 div()
                     .debug_selector(|| "opencr-color-status".into())

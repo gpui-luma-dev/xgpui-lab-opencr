@@ -394,6 +394,10 @@ impl Develop {
         self.clear_surround = clear;
     }
 
+    pub fn set_split(&mut self, split: Option<Split>) {
+        self.split = split;
+    }
+
     /// Display only. The histogram and probes always measure the underlying grade.
     pub fn set_zone_mask(&mut self, zones: crate::engine::histogram::Zones) {
         self.zone_mask = zones;
@@ -401,14 +405,20 @@ impl Develop {
 
     /// Encode the display pass into `target`, which must be `Rgba16Float` and render-attachable.
     pub fn encode(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
-        self.encode_frame(target, view, self.zone_mask.bits())
+        self.encode_frame(target, view, self.zone_mask.bits(), self.split)
     }
 
     pub(crate) fn encode_without_zones(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
-        self.encode_frame(target, view, 0)
+        self.encode_frame(target, view, 0, None)
     }
 
-    fn encode_frame(&self, target: &wgpu::Texture, view: &View, zones: u16) -> Result<wgpu::CommandBuffer> {
+    fn encode_frame(
+        &self,
+        target: &wgpu::Texture,
+        view: &View,
+        zones: u16,
+        split: Option<Split>,
+    ) -> Result<wgpu::CommandBuffer> {
         ensure!(!self.lost.load(Ordering::Acquire), "the GPU device was lost; restart opencr");
         let loaded = self.loaded.as_ref().context("no image loaded")?;
         let mut params = Self::view_params(loaded, view)?;
@@ -417,6 +427,17 @@ impl Develop {
             params.background = [0.0; 4];
         }
         self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&params));
+        // One shared camera and working texture. Scissor the two draws so each pixel is shaded once.
+        if split.is_some() {
+            let adjust = Adjustments {
+                geometry: view.adjust.geometry,
+                lens_correction: view.adjust.lens_correction,
+                ..Adjustments::as_shot(self.as_shot_white())
+            };
+            let mut original = Self::view_params(loaded, &View { adjust, overlay: None, ..*view })?;
+            original.background = params.background;
+            self.queue.write_buffer(&self.original_buffer, 0, bytemuck::bytes_of(&original));
+        }
         let target_view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -434,8 +455,22 @@ impl Develop {
                 ..Default::default()
             });
             pass.set_pipeline(&self.display);
-            pass.set_bind_group(0, &loaded.display_bind, &[]);
-            pass.draw(0..3, 0..1);
+            let [w, h] = view.viewport;
+            let (x, y) = match split {
+                Some(Split::Vertical(x)) => (x.min(w), 0),
+                Some(Split::Horizontal(y)) => (0, y.min(h)),
+                None => (0, 0),
+            };
+            if x > 0 || y > 0 {
+                pass.set_scissor_rect(0, 0, if x > 0 { x } else { w }, if y > 0 { y } else { h });
+                pass.set_bind_group(0, &loaded.original_bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if x < w && y < h {
+                pass.set_scissor_rect(x, y, w - x, h - y);
+                pass.set_bind_group(0, &loaded.display_bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         Ok(encoder.finish())
     }

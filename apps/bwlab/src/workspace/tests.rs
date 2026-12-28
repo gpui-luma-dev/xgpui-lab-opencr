@@ -675,3 +675,68 @@ fn original_image_panel_fits_the_color_photo_without_moving_the_work_surface() {
     }
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
 }
+
+#[test]
+fn compare_divider_drags_over_the_photo_without_changing_its_camera() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    click(&mut cx, "tool-compare");
+    assert!(cx.debug_bounds("compare-divider").is_none());
+    window
+        .update(&mut cx, |this, _, cx| {
+            if let Some(path) = std::env::var_os("OPENCR_JPEG") {
+                this.open_path(path.into(), cx);
+            } else {
+                this.viewport.update(cx, |v, cx| {
+                    v.pretend_image([3000, 2000]);
+                    cx.notify();
+                });
+            }
+        })
+        .unwrap();
+    cx.simulate_resize(size(px(1350.0), px(850.0)));
+    cx.run_until_parked();
+    let photo = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                let v = this.viewport.read(cx);
+                Bounds::from_corners(v.window_point([0., 0.]).unwrap(), v.window_point([1., 1.]).unwrap())
+            })
+            .unwrap()
+    };
+    let before = photo(&mut cx);
+    click(&mut cx, "tool-compare");
+    let divider = cx.debug_bounds("compare-divider").unwrap();
+    assert!((divider.size.height - before.size.height).abs() < px(1.), "{divider:?} {before:?}");
+    assert!((divider.center().x - before.center().x).abs() < px(1.));
+    let from = divider.center();
+    let to = from + gpui::point(px(90.), px(20.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(from + gpui::point(px(8.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("compare-divider").unwrap();
+    assert!((moved.center().x - to.x).abs() < px(1.), "{moved:?} {to:?}");
+    assert_eq!(before, photo(&mut cx));
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    let nudged = cx.debug_bounds("compare-divider").unwrap().center().x;
+    assert!(nudged > moved.center().x);
+    let fraction = (nudged - before.left()).as_f32() / before.size.width.as_f32();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: before.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(200.0))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let zoomed = photo(&mut cx);
+    assert!(zoomed.size.width > before.size.width);
+    let visible = zoomed.intersect(&cx.debug_bounds("photo").unwrap());
+    let line = cx.debug_bounds("compare-divider").unwrap();
+    assert!((line.center().x - visible.left() - visible.size.width * fraction).abs() < px(2.0));
+    assert!((line.size.height - visible.size.height).abs() < px(1.0));
+    click(&mut cx, "tool-compare");
+    assert!(cx.debug_bounds("compare-divider").is_none());
+    assert_eq!(zoomed, photo(&mut cx));
+}

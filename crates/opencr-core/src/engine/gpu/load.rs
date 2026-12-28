@@ -178,19 +178,23 @@ impl Develop {
             pair(&first_view, &refined_view),
             pair(&refined_view, &first_view),
         ];
-        let display_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("opencr display"),
-            layout: &self.display_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.view_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&working.create_view(&Default::default())),
-                },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&refined_view) },
-            ],
-        });
+        let display_binding = |buffer: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("opencr display"),
+                layout: &self.display_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&working.create_view(&Default::default())),
+                    },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&refined_view) },
+                ],
+            })
+        };
+        let display_bind = display_binding(&self.view_buffer);
+        let original_bind = display_binding(&self.original_buffer);
         // Count about a megapixel: the coarsest mip level that still has that many pixels or fewer.
         let histogram_level = (0..levels)
             .find(|&level| (w >> level).max(1) * (h >> level).max(1) <= 1_500_000)
@@ -251,6 +255,7 @@ impl Develop {
             },
             denoise: denoise::Strength::default(),
             display_bind,
+            original_bind,
             histogram_bind,
             probe_bind,
             histogram_scale: (1u32 << histogram_level) as f32,
