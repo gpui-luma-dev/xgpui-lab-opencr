@@ -81,10 +81,33 @@ impl Levels {
     }
 
     pub(crate) fn remap(self, input: &Histogram) -> Histogram {
-        let mut output = [0; BINS];
-        for (count, value) in input.channels[3].iter().zip(self.table()) {
-            output[value as usize] += count;
+        // Treat each input bin as a unit interval centered on its tone. Walk the
+        // monotone display LUT once to find where each output bin ends in input space.
+        let lut = self.float_table().map(|tone| f64::from(tone) * (BINS - 1) as f64);
+        let mut cumulative = [0_u64; BINS + 1];
+        for (i, &count) in input.channels[3].iter().enumerate() {
+            cumulative[i + 1] = cumulative[i] + u64::from(count);
         }
+
+        let mut output = [0; BINS];
+        let mut lo = 0;
+        let mut previous = 0;
+        for (i, count) in output[..BINS - 1].iter_mut().enumerate() {
+            let edge = i as f64 + 0.5;
+            // The final sample is white. Strict comparison keeps flat sections
+            // on a half-tone boundary in the upper bin, matching round().
+            while lut[lo + 1] < edge {
+                lo += 1;
+            }
+            let x = lo as f64 + (edge - lut[lo]) / (lut[lo + 1] - lut[lo]);
+            let bin = (x + 0.5) as usize;
+            let fraction = (x + 0.5).fract();
+            // Round cumulative counts so fractional contributions never lose pixels.
+            let through = cumulative[bin] + (fraction * f64::from(input.channels[3][bin])).round() as u64;
+            *count = (through - previous) as u32;
+            previous = through;
+        }
+        output[BINS - 1] = (cumulative[BINS] - previous) as u32;
         Histogram { channels: [output; 4] }
     }
 }
@@ -92,6 +115,50 @@ impl Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn levels_remap_does_not_comb_a_smooth_ramp() {
+        let input = Histogram { channels: [[1024; BINS]; 4] };
+        let mut levels = Levels::default();
+        levels.move_to(Handle::Shadows, 0.36);
+        levels.move_to(Handle::Highlights, 0.66);
+        let mapped = levels.remap(&input);
+        let bins = &mapped.channels[3];
+        let holes = bins.iter().filter(|&&n| n == 0).count();
+        assert_eq!(holes, 0);
+        // Reference a densely sampled ramp evaluated in the forward direction.
+        let lut = levels.float_table();
+        let mut reference = [0_u32; BINS];
+        for sample in 0..BINS * 1024 {
+            let x = ((sample as f64 + 0.5) / 1024. - 0.5).clamp(0., 255.);
+            let lo = x as usize;
+            let hi = (lo + 1).min(BINS - 1);
+            let tone = f64::from(lut[lo]) * (1. - x.fract()) + f64::from(lut[hi]) * x.fract();
+            reference[(tone * 255.).round() as usize] += 1;
+        }
+        assert!(bins.iter().zip(reference).all(|(&n, expected)| n.abs_diff(expected) <= 1));
+        assert_eq!(mapped.total(), input.total());
+    }
+
+    #[test]
+    fn levels_remap_preserves_clipping_and_real_gaps() {
+        let mut bins = [0; BINS];
+        bins[10] = 123;
+        bins[128] = 456;
+        bins[240] = 789;
+        let input = Histogram { channels: [bins; 4] };
+        let mut levels = Levels::default();
+        assert_eq!(levels.remap(&input), input);
+        levels.move_to(Handle::Black, 0.2);
+        levels.move_to(Handle::White, 0.8);
+        let mapped = levels.remap(&input);
+        for channel in mapped.channels {
+            assert_eq!(channel[0], 123);
+            assert_eq!(channel[255], 789);
+            assert_eq!(channel[126..132].iter().sum::<u32>(), 456);
+        }
+        assert_eq!(mapped.total(), input.total());
+    }
+
     #[test]
     fn neutral_is_exact_and_extreme_edits_preserve_order_and_counts() {
         let mut levels = Levels::default();

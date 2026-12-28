@@ -41,4 +41,6 @@ The panel keeps its input histogram fixed while you drag. Luma Plot draws the lu
 
 The engine samples the full display range at 256 positions. DNGs cache the float table across camera and divider changes. The display shader interpolates between entries before zone hatching. JPEGs use rounded byte values on the zone worker with a cache of visible grayscale values capped at 1920 pixels on the longer side. Changing the camera invalidates that cache.
 
-The Histogram and Zone System panels redistribute cached counts using the byte table. This avoids a photo-wide scan while dragging. For DNGs the counts approximate the display because the histogram groups input values into bins before applying Levels. Original Image and the original side of Compare bypass Levels. Opening another file restores a neutral curve.
+The Histogram and Zone System panels estimate the adjusted tonal distribution from cached input counts. Each bin represents a range of tones. The engine locates each output bin boundary in the float table and apportions the input counts at that boundary. Rounding the running total preserves the sample count. This avoids artificial gaps when Levels stretches a range and avoids a photo-wide scan during a drag.
+
+The plot assumes uniform density within each input bin. A count of the final 8-bit JPEG preview can differ because the preview rounds each pixel to a single byte. Original Image and the original side of Compare bypass Levels. Opening another file restores a neutral curve.
