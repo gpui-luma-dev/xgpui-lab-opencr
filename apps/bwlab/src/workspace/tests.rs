@@ -593,12 +593,15 @@ fn histogram_plot_follows_panel_visibility() {
 
 #[test]
 fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
-    use super::zones::Channel;
+    use opencr_core::tools::Channel;
     let (app, window) = start();
     let mut cx = visual(&app, window);
     let state = |cx: &mut VisualTestContext| {
         window
-            .update(cx, |this, _, _| (this.zones.channel, this.zones.selected, this.zones.enabled))
+            .update(cx, |this, _, cx| {
+                let zones = this.zones.read(cx);
+                (zones.channel(), zones.selected(), zones.enabled())
+            })
             .unwrap()
     };
     let photo = cx.debug_bounds("photo").unwrap();

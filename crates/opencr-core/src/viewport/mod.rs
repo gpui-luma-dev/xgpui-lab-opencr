@@ -32,8 +32,6 @@ mod histogram;
 mod jpeg;
 mod original;
 mod jpeg_preview;
-mod jpeg_mips;
-mod jpeg_tones;
 mod crop;
 
 pub use camera::Camera;
@@ -67,6 +65,7 @@ pub struct Viewport {
     original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
     levels: crate::engine::levels::Levels,
+    zone_mask: crate::engine::histogram::Zones,
     jpeg_preview: jpeg_preview::Preview,
     look: Arc<Look>,
     develop: Option<Develop>,
@@ -130,6 +129,7 @@ impl Viewport {
             monochrome: false,
             original: Default::default(),
             jpeg: None,
+            zone_mask: Default::default(),
             jpeg_preview: Default::default(),
             levels: Default::default(),
             develop: None,
@@ -560,7 +560,7 @@ impl Viewport {
         if let Some(previous) = self.jpeg.take() {
             cx.drop_image(previous.image, None);
         }
-        self.jpeg_preview.mips = Arc::default();
+        self.jpeg_preview.reset_source(cx);
         self.jpeg = jpeg;
         self.levels = Default::default();
         self.source = size;
@@ -619,9 +619,10 @@ impl Viewport {
         let zones = if self.show_original {
             Default::default()
         } else {
-            self.jpeg_preview.selected
+            self.zone_mask
         };
-        self.refresh_jpeg_preview(zones, cx);
+        let levels = self.displayed_levels();
+        self.refresh_jpeg_preview(levels, zones, cx);
         let adjust = self.drawn_adjustments();
         let split = self.divider().map(|divider| divider.physical(self.scale));
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
@@ -630,11 +631,7 @@ impl Viewport {
         // The comparison shows the file as it opened, with no mask over it.
         let overlay = self.overlay.filter(|_| !self.show_original);
         let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
-        develop.set_levels(if self.show_original {
-            Default::default()
-        } else {
-            self.levels
-        });
+        develop.set_levels(levels);
         develop.set_split(split);
         develop.set_zone_mask(zones);
         develop.set_clear_surround(self.clear_surround);

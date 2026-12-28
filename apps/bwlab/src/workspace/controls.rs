@@ -1,9 +1,9 @@
 //! The Luma buttons and menus, created once and placed by the views.
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use opencr_core::tools::ButtonFlag as Flag;
 
-use gpui::{App, Context, Entity, SharedString, div, prelude::*, px};
+use gpui::{Context, Entity, SharedString, div, prelude::*, px};
 use lucide_svg_static::Icon;
 use xgpui_luma::controls::button::Button;
 use xgpui_luma::controls::button_family::ButtonFamilyRole;
@@ -29,22 +29,6 @@ const TOOLS: [(&str, Icon); 6] = [
 ];
 
 pub(super) const TOOL_COUNT: usize = TOOLS.len();
-
-/// State a button draws from. The button is redrawn only when it changes.
-#[derive(Clone, Default)]
-pub(super) struct Flag(Arc<AtomicBool>);
-
-impl Flag {
-    pub(super) fn get(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn set(&self, value: bool, button: &Entity<Button>, cx: &mut App) {
-        if self.0.swap(value, Ordering::Relaxed) != value {
-            button.update(cx, |_, cx| cx.notify());
-        }
-    }
-}
 
 /// The buttons in one panel's header.
 pub(super) struct PanelControls {
@@ -72,6 +56,7 @@ pub(super) struct Controls {
     pub presets: Entity<Button>,
     /// Turns the presets button's chevron.
     pub presets_open: Flag,
+    pub reset_levels: Entity<Button>,
     pub close_presets: Entity<Button>,
 }
 
@@ -159,7 +144,13 @@ impl Controls {
             .on_activate(cx, |this: &mut Workspace, cx| this.toggle_tray(cx))
             .spawn(cx);
 
+        let reset_levels = icon_button("levels-reset", Icon::RotateCcw, look)
+            .on_activate(cx, |this: &mut Workspace, cx| {
+                this.viewport.update(cx, |v, cx| v.set_levels(Default::default(), cx));
+            })
+            .spawn(cx);
         Self {
+            reset_levels,
             panels,
             panels_menu,
             top_bar,

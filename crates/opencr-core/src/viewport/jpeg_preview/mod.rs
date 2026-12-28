@@ -1,0 +1,188 @@
+//! JPEG screen-space preview. Neutral photos only need the transparent hatch layer.
+//! Only one job runs. A zoom or selection change replaces the pending request.
+mod mips;
+mod render;
+#[cfg(test)]
+mod tests;
+mod tones;
+
+use std::sync::Arc;
+use gpui::{App, Bounds, Context, Pixels, RenderImage, Task, point, px, size};
+use image::Frame;
+
+use super::{Camera, Viewport};
+use crate::engine::{histogram::Zones, levels::Levels};
+use mips::Mips;
+use tones::Tones;
+
+#[derive(Default)]
+pub(super) struct Preview {
+    frame: Option<PreviewFrame>,
+    mips: Arc<Mips>,
+    requested: Option<Request>,
+    tones: Option<Tones>,
+    task: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Request {
+    levels: Levels,
+    grayscale: bool,
+    photo: gpui::ImageId,
+    camera: Camera,
+    extent: [u32; 2],
+    zones: Zones,
+}
+
+/// Keep the overlay, its camera and the matching zoom-out fallback together.
+struct PreviewFrame {
+    request: Request,
+    overlay: Arc<RenderImage>,
+    overview: Option<Arc<RenderImage>>,
+}
+
+impl Preview {
+    pub(super) fn overview(&self) -> Option<&Arc<RenderImage>> {
+        self.frame.as_ref()?.overview.as_ref()
+    }
+
+    /// Discard the old photo immediately. An in-flight job retains its slot until
+    /// completion, when its photo ID prevents it from publishing stale pixels.
+    pub(super) fn reset_source(&mut self, cx: &mut App) {
+        self.requested = None;
+        self.tones = None;
+        self.mips = Arc::default();
+        self.replace_frame(None, cx);
+    }
+
+    fn replace_frame(&mut self, frame: Option<PreviewFrame>, cx: &mut App) {
+        if let Some(previous) = std::mem::replace(&mut self.frame, frame) {
+            cx.drop_image(previous.overlay, None);
+            if let Some(image) = previous.overview
+                && !self.overview().is_some_and(|next| Arc::ptr_eq(next, &image))
+            {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    fn request(&mut self, next: Option<Request>, cx: &mut App) {
+        if !next.zip(self.requested).is_some_and(|(a, b)| a.same_samples(b)) {
+            self.tones = None;
+        }
+        self.requested = next;
+        if let Some(current) = &self.frame
+            && !next.is_some_and(|req| req.can_display(current.request))
+        {
+            self.replace_frame(None, cx);
+        }
+    }
+
+    fn publish(&mut self, frame: PreviewFrame, tones: Option<Tones>, cx: &mut Context<Viewport>) {
+        let Some(next) = self.requested else { return };
+        // A zone change invalidates the hatch but can reuse the worker's samples.
+        // A zoom can reproject the frame but needs new samples.
+        if next.same_samples(frame.request) {
+            self.tones = tones;
+        }
+        if next.can_display(frame.request) {
+            self.replace_frame(Some(frame), cx);
+            cx.notify();
+        }
+    }
+}
+
+impl Viewport {
+    // A completed frame covers the source rectangle of its own camera. Reproject
+    // that rectangle while the worker catches up, even across several scroll events.
+    pub(super) fn jpeg_overlay(&self, bounds: Bounds<Pixels>) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
+        let current = self.jpeg_preview.frame.as_ref()?;
+        let frame = current.request;
+        let ratio = self.camera.zoom / frame.camera.zoom;
+        let origin = |axis: usize| {
+            self.window_length(frame.camera.center[axis] - self.camera.center[axis])
+                - px(frame.extent[axis] as f32 * 0.5 * ratio / self.scale)
+        };
+        let dimensions = frame.extent.map(|v| px(v as f32 * ratio / self.scale));
+        let target = Bounds::new(bounds.center() + point(origin(0), origin(1)), size(dimensions[0], dimensions[1]));
+        Some((target, current.overlay.clone()))
+    }
+
+    pub(super) fn refresh_jpeg_preview(&mut self, levels: Levels, zones: Zones, cx: &mut Context<Self>) {
+        let request = self
+            .jpeg
+            .as_ref()
+            .filter(|_| (zones.bits() != 0 || levels != Levels::default()) && !self.extent.contains(&0))
+            .map(|jpeg| Request {
+                levels,
+                grayscale: self.jpeg_grayscale(),
+                photo: jpeg.image.id,
+                camera: self.camera,
+                extent: self.extent,
+                zones,
+            });
+        if self.jpeg_preview.requested == request {
+            return;
+        }
+        self.jpeg_preview.request(request, cx);
+        if self.jpeg_preview.task.is_none() {
+            self.start_jpeg_preview(cx);
+        }
+    }
+
+    fn start_jpeg_preview(&mut self, cx: &mut Context<Self>) {
+        let (Some(request), Some(jpeg)) = (self.jpeg_preview.requested, &self.jpeg) else {
+            return;
+        };
+        let source = jpeg.image.clone();
+        let size = jpeg.size;
+        let mut tones = self.jpeg_preview.tones.take();
+        let mips = self.jpeg_preview.mips.clone();
+        let cached_overview = self
+            .jpeg_preview
+            .frame
+            .as_ref()
+            .filter(|frame| frame.request.levels == request.levels)
+            .and_then(|frame| frame.overview.clone());
+        let worker = cx.background_executor().spawn(async move {
+            let bytes = source.as_bytes(0).expect("JPEG frame");
+            let wrap = |pixels| Arc::new(RenderImage::new([Frame::new(pixels)]));
+            let pixels = request.render(bytes, size, &mut tones, &mips);
+            let overview = cached_overview.or_else(|| {
+                (request.levels != Levels::default())
+                    .then(|| wrap(mips.overview(bytes, size, &request.levels.table(), request.grayscale)))
+            });
+            (PreviewFrame { request, overlay: wrap(pixels), overview }, tones)
+        });
+        self.jpeg_preview.task = Some(cx.spawn(async move |this, cx| {
+            let (frame, tones) = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.jpeg_preview.task = None;
+                this.jpeg_preview.publish(frame, tones, cx);
+                if this.jpeg_preview.requested != Some(request) {
+                    this.start_jpeg_preview(cx);
+                }
+            });
+        }));
+    }
+}
+
+impl Request {
+    fn same_adjusted_source(self, other: Self) -> bool {
+        self.levels != Levels::default()
+            && other.levels != Levels::default()
+            && self.photo == other.photo
+            && self.grayscale == other.grayscale
+    }
+
+    // Preserve an intermediate result while zooming or dragging, but never
+    // display an obsolete zone selection or reproject a stripe-only overlay.
+    fn can_display(self, other: Self) -> bool {
+        self == other || (self.same_adjusted_source(other) && self.zones == other.zones)
+    }
+
+    // The LUT and hatch are applied after sampling, so neither changes this cache.
+    fn same_samples(self, other: Self) -> bool {
+        self.same_adjusted_source(other) && self.camera == other.camera && self.extent == other.extent
+    }
+}

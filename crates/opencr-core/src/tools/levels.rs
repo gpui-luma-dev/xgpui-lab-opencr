@@ -1,6 +1,6 @@
 //! Levels is a view of the input histogram. Luma buttons own the drag handles and keyboard focus.
 use gpui::{
-    Bounds, Context, DragMoveEvent, Empty, Entity, Hsla, IntoElement, KeyDownEvent, Pixels, Window, canvas, div,
+    App, Bounds, DragMoveEvent, Empty, Entity, Hsla, IntoElement, KeyDownEvent, Pixels, Window, canvas, div,
     prelude::*, px, relative,
 };
 use xgpui_curve::{
@@ -12,12 +12,12 @@ use xgpui_luma_plot::{
     AreaLayer, AreaPresentation, CartesianChartBuilder, ChartMetrics, Dataset, GridPresentation, LegendPresentation,
     NumericScale, Sample, Series,
 };
-use lucide_svg_static::Icon;
-use opencr_core::{
+use crate::{
     engine::{
         histogram::{Histogram, BINS},
         levels::{Handle, Levels},
     },
+    histogram_view::plot_height,
     viewport::Viewport,
 };
 use xgpui_luma::{
@@ -26,25 +26,35 @@ use xgpui_luma::{
     theme::LumaChrome,
 };
 use xgpui_luma_look_radix as radix;
-use super::{Workspace, controls::icon_button};
 use Handle::*;
 
-pub(super) struct Editor {
-    pub reset: Entity<Button>,
-    handles: Vec<(Handle, bool, Entity<Button>)>,
+/// A Levels graph with keyboard and pointer editing for one viewport.
+/// Create once and call [Self::view] whenever the viewport changes.
+pub struct LevelsEditor {
+    viewport: Entity<Viewport>,
+    handles: Vec<HandleButton>,
+}
+
+struct HandleButton {
+    handle: Handle,
+    marker: bool,
+    button: Entity<Button>,
+}
+
+// A drag crossing a second editor must stay bound to its original photo view.
+#[derive(Clone)]
+struct LevelDrag {
+    viewport: gpui::EntityId,
+    handle: Handle,
 }
 
 fn vertical(handle: Handle) -> bool {
     matches!(handle, Shadows | Highlights)
 }
 
-impl Editor {
-    pub fn new(look: &radix::Look, cx: &mut Context<Workspace>) -> Self {
-        let reset = icon_button("levels-reset", Icon::RotateCcw, look)
-            .on_activate(cx, |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| v.set_levels(Levels::default(), cx));
-            })
-            .spawn(cx);
+impl LevelsEditor {
+    pub fn new<T: 'static>(look: &radix::Look, viewport: &Entity<Viewport>, cx: &mut gpui::Context<T>) -> Self {
+        let viewport_id = viewport.entity_id();
         let handles = [
             (Black, false, "levels-low"),
             (Shadows, false, "levels-shadows"),
@@ -56,7 +66,7 @@ impl Editor {
         ]
         .into_iter()
         .map(|(h, marker, id)| {
-            let owner = cx.weak_entity();
+            let owner = viewport.downgrade();
             let button = radix::Button::new(id)
                 .look(look)
                 .content_only()
@@ -72,37 +82,39 @@ impl Editor {
                     .size(px(16.))
                 })
                 .with_template_modifier(move |root, _| {
-                    let workspace = owner.clone();
+                    let viewport = owner.clone();
                     root.debug_selector(move || id.into())
                         .size(px(18.))
                         .p_0()
                         .when_else(vertical(h), |root| root.cursor_row_resize(), |root| root.cursor_col_resize())
-                        .on_drag(h, |_, _, _, cx| cx.new(|_| Empty))
+                        .on_drag(LevelDrag { viewport: viewport_id, handle: h }, |_, _, _, cx| cx.new(|_| Empty))
                         .on_key_down(move |event: &KeyDownEvent, _, cx| {
                             let delta = match event.keystroke.key.as_str() {
                                 "left" | "down" => -1.,
                                 "right" | "up" => 1.,
                                 _ => return,
                             };
-                            let _ = workspace.update(cx, |this, cx| {
-                                let value = this.viewport.read(cx).levels().point(h)[usize::from(vertical(h))];
-                                this.move_level(h, value + delta / 255., cx);
+                            let _ = viewport.update(cx, |view, cx| {
+                                let value = view.levels().point(h)[usize::from(vertical(h))];
+                                view.move_level(h, value + delta / (BINS - 1) as f32, cx);
                             });
                             cx.stop_propagation();
                         })
                 })
                 .spawn(cx);
-            (h, marker, button)
+            HandleButton { handle: h, marker, button }
         })
         .collect();
-        Self { reset, handles }
+        Self { viewport: viewport.clone(), handles }
     }
 
-    pub fn view(&self, view: &Viewport, chrome: &LumaChrome, cx: &Context<Workspace>) -> impl IntoElement {
+    pub fn view(&self, chrome: &LumaChrome, cx: &App) -> impl IntoElement + use<> {
+        let view = self.viewport.read(cx);
+        let viewport = self.viewport.clone();
         let levels = view.levels();
         let counts = view.levels_input().map(AsRef::as_ref);
         let ink = chrome.body_text;
-        let handles = self.handles.iter().map(|(handle, marker, button)| {
+        let handles = self.handles.iter().map(|HandleButton { handle, marker, button }| {
             let [x, y] = levels.point(*handle);
             div()
                 .absolute()
@@ -119,14 +131,18 @@ impl Editor {
                 .size_full()
                 .debug_selector(|| "levels-graph".into())
                 .bg(chrome.content_background)
-                .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Handle>, _, cx| {
-                    let handle = *event.drag(cx);
+                .on_drag_move(move |event: &DragMoveEvent<LevelDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if drag.viewport != viewport.entity_id() {
+                        return;
+                    }
+                    let handle = drag.handle;
                     let pos = event.event.position;
                     let p = plot_transform(event.bounds).inverse()
                         * Point::new(pos.x.as_f32().into(), pos.y.as_f32().into());
                     let value = if vertical(handle) { p.y } else { p.x } as f32;
-                    this.move_level(handle, value, cx);
-                }))
+                    viewport.update(cx, |view, cx| view.move_level(handle, value, cx));
+                })
                 .child(div().absolute().inset_0().child(histogram(counts, ink)))
                 .child(
                     canvas(
@@ -142,25 +158,13 @@ impl Editor {
     }
 }
 
-impl Workspace {
-    fn move_level(&mut self, handle: Handle, value: f32, cx: &mut Context<Self>) {
-        self.viewport.update(cx, |v, cx| {
-            let mut levels = v.levels();
-            levels.move_to(handle, value);
-            v.set_levels(levels, cx);
-        });
-    }
-}
-
 fn histogram(counts: Option<&Histogram>, ink: Hsla) -> impl IntoElement + use<> {
     let bins = counts.map_or(&[0; BINS], |h| &h.channels[3]);
-    let peak = bins[1..BINS - 1].iter().copied().max().unwrap_or(1).max(1);
+    let peak = counts.map_or(0, |h| h.peak_for(&[3]));
     let samples = bins
         .iter()
         .enumerate()
-        .map(|(i, &count)| {
-            Sample::new(i as f64 / (BINS - 1) as f64, (f64::from(count) / f64::from(peak)).sqrt().min(1.))
-        })
+        .map(|(i, &count)| Sample::new(i as f64 / (BINS - 1) as f64, plot_height(count, peak)))
         .collect::<Vec<_>>();
     let data = Dataset::new().with_series(Series::new("luma", "Luminance", samples)).expect("one input series");
     let scale = || NumericScale::new().domain(0.0..=1.).tick_values([0., 0.25, 0.5, 0.75, 1.]);

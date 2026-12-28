@@ -5,7 +5,10 @@ use std::sync::Arc;
 use gpui::{Context, Task};
 
 use super::{State, Viewport};
-use crate::engine::{histogram::Histogram, levels::Levels};
+use crate::engine::{
+    histogram::{Histogram, Zones},
+    levels::{Handle, Levels},
+};
 
 #[derive(Default)]
 pub(super) struct Meter {
@@ -29,6 +32,23 @@ impl Meter {
 }
 
 impl Viewport {
+    pub fn set_zone_mask(&mut self, zones: Zones, cx: &mut Context<Self>) {
+        if self.zone_mask != zones {
+            self.zone_mask = zones;
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
+    /// Original view bypasses Levels in the JPEG, RAW and histogram paths.
+    pub(super) fn displayed_levels(&self) -> Levels {
+        if self.show_original {
+            Levels::default()
+        } else {
+            self.levels
+        }
+    }
+
     pub fn histogram(&self) -> Option<&Arc<Histogram>> {
         self.histogram.mapped.as_ref().or(self.histogram.counts.as_ref())
     }
@@ -42,6 +62,13 @@ impl Viewport {
         self.levels
     }
 
+    /// Apply one handle edit to the latest settings, including changes by other controls.
+    pub(crate) fn move_level(&mut self, handle: Handle, value: f32, cx: &mut Context<Self>) {
+        let mut levels = self.levels;
+        levels.move_to(handle, value);
+        self.set_levels(levels, cx);
+    }
+
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
         if self.has_image() && self.levels != levels {
             self.levels = levels;
@@ -52,12 +79,13 @@ impl Viewport {
     }
 
     fn remap_histogram(&mut self) {
+        let levels = self.displayed_levels();
         self.histogram.mapped = self
             .histogram
             .counts
             .as_ref()
-            .filter(|_| !self.show_original && self.levels != Levels::default())
-            .map(|input| Arc::new(self.levels.remap(input)));
+            .filter(|_| levels != Levels::default())
+            .map(|input| Arc::new(levels.remap(input)));
     }
 
     /// Workspaces with a permanently visible plot need no visibility updates.

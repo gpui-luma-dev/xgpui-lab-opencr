@@ -1,6 +1,6 @@
 //! Match the neutral JPEG sprite's bilinear filtering at physical pixel centers.
 //! A curve edit reuses these samples. Only changing the view requires another pass.
-use super::Camera;
+use crate::viewport::Camera;
 use crate::engine::{
     histogram::{jpeg_gray_f32, luma_bin},
     levels::Levels,

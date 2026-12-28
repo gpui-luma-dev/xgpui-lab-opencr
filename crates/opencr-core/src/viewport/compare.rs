@@ -131,7 +131,7 @@ impl Viewport {
             Bounds::from_corners(self.window_point([0.0, 0.0]).unwrap(), self.window_point([1.0, 1.0]).unwrap());
         // Clip at compositing time to preserve identical sampling coordinates on both sides.
         let paint = |window: &mut Window, current: bool| {
-            let overview = self.jpeg_preview.overview.as_ref().filter(|_| current);
+            let overview = self.jpeg_preview.overview().filter(|_| current);
             if let Err(error) = window.paint_image(
                 bounds,
                 image,

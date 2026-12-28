@@ -4,19 +4,19 @@ use std::sync::Arc;
 use gpui::{
     Bounds, Context, Entity, Hsla, IntoElement, Pixels, Window, canvas, div, fill, hsla, point, prelude::*, px, size,
 };
-use opencr_core::engine::histogram::{BINS, Histogram, Zones};
-use opencr_core::histogram_view::paint_channel;
-use opencr_core::theme::LookExt;
+use crate::engine::histogram::{BINS, Histogram, Zones};
+use crate::histogram_view::paint_channel;
+use crate::theme::LookExt;
 use xgpui_luma::controls::{button::Button, button_family::ButtonFamilyRole};
 use xgpui_luma::prelude::HasPresenter;
 use xgpui_luma_look_radix::{self as radix, Look, ScaleFamily};
 
-use super::{Workspace, controls::Flag};
+use super::ButtonFlag;
 
 const ZONES: usize = Zones::COUNT;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Channel {
+pub enum Channel {
     Rgb,
     Red,
     Green,
@@ -57,36 +57,36 @@ enum Choice {
 
 struct Control {
     choice: Choice,
-    active: Flag,
+    active: ButtonFlag,
     button: Entity<Button>,
 }
 
-pub(super) struct ZoneSystem {
-    pub(super) selected: Zones,
-    pub(super) enabled: bool,
-    pub(super) channel: Channel,
+/// Zone choices are independent of the current image. Observe this entity to
+/// apply [Self::mask] when visible and clear the viewport mask when hidden.
+pub struct ZoneSystem {
+    selected: Zones,
+    enabled: bool,
+    channel: Channel,
     controls: Vec<Control>,
 }
 
 impl ZoneSystem {
-    pub fn new(look: &Arc<Look>, cx: &mut Context<Workspace>) -> Self {
+    pub fn new(look: &Arc<Look>, cx: &mut Context<Self>) -> Self {
         let mut panel =
             Self { selected: Zones::default(), enabled: true, channel: Channel::Luma, controls: Vec::new() };
         for choice in std::iter::once(Choice::Mask)
             .chain((0..ZONES).map(Choice::Zone))
             .chain(Channel::ALL.into_iter().map(Choice::Channel))
         {
-            let active = Flag::default();
+            let active = ButtonFlag::default();
             let button = button(choice, active.clone(), look)
-                .on_activate(cx, move |workspace: &mut Workspace, cx| {
-                    let panel = &mut workspace.zones;
+                .on_activate(cx, move |panel: &mut Self, cx| {
                     match choice {
                         Choice::Mask => panel.enabled = !panel.enabled,
                         Choice::Zone(i) => panel.selected.toggle(i),
                         Choice::Channel(i) => panel.channel = i,
                     }
                     panel.sync(cx);
-                    workspace.sync_photo_panels(cx);
                     cx.notify();
                 })
                 .spawn(cx);
@@ -96,7 +96,24 @@ impl ZoneSystem {
         panel
     }
 
-    fn sync(&self, cx: &mut Context<Workspace>) {
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
+
+    pub fn selected(&self) -> Zones {
+        self.selected
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Disabling the overlay preserves the user's zone selection.
+    pub fn mask(&self) -> Zones {
+        if self.enabled { self.selected } else { Zones::default() }
+    }
+
+    fn sync(&self, cx: &mut Context<Self>) {
         for control in &self.controls {
             let selected = match control.choice {
                 Choice::Mask => self.enabled,
@@ -144,7 +161,7 @@ impl ZoneSystem {
     }
 }
 
-fn button(choice: Choice, active: Flag, look: &Arc<Look>) -> radix::Button {
+fn button(choice: Choice, active: ButtonFlag, look: &Arc<Look>) -> radix::Button {
     let (id, label, side) = match choice {
         Choice::Mask => ("zone-all".to_string(), "✓", 17.0),
         Choice::Zone(i) => (format!("zone-{i}"), "", 17.0),
@@ -228,7 +245,7 @@ impl Plot<'_> {
 // The active channels share a scale. Ignore clipped endpoints when scaling the interior.
 fn paint_counts(counts: &Histogram, channel: Channel, bounds: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
     let indices = channel.indices();
-    let peak = indices.iter().flat_map(|&i| &counts.channels[i][1..BINS - 1]).copied().max().unwrap_or(1);
+    let peak = counts.peak_for(indices);
     for &i in indices {
         let color = if i == 3 {
             ink.opacity(0.86)

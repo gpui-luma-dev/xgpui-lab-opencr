@@ -106,7 +106,7 @@ impl Workspace {
             .items_center()
             .gap(px(2.0))
             .child(handle)
-            .when(id == PanelId::Levels, |header| header.child(self.levels.reset.clone()))
+            .when(id == PanelId::Levels, |header| header.child(self.controls.reset_levels.clone()))
             .child(controls.menu.clone())
             .child(controls.pin.clone())
             .child(controls.collapse.clone())
@@ -116,12 +116,14 @@ impl Workspace {
     fn panel_body(&self, id: PanelId, chrome: &LumaChrome, cx: &Context<Self>) -> impl IntoElement {
         let body = div().flex_1().min_h_0().p(px(12.0));
         match id {
-            PanelId::Levels => body.child(self.levels.view(self.viewport.read(cx), chrome, cx)),
+            PanelId::Levels => body.child(self.levels.view(chrome, cx)),
             PanelId::Histogram => {
                 let counts = self.viewport.read(cx).histogram().cloned();
                 body.child(opencr_core::histogram_view::inline_histogram(&self.look, counts))
             }
-            PanelId::ZoneSystem => body.child(self.zones.view(&self.look, self.viewport.read(cx).histogram().cloned())),
+            PanelId::ZoneSystem => {
+                body.child(self.zones.read(cx).view(&self.look, self.viewport.read(cx).histogram().cloned()))
+            }
             PanelId::OriginalImage => {
                 body.overflow_hidden().children(self.viewport.read(cx).original_thumbnail().map(|image| {
                     gpui::img(image)

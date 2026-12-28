@@ -11,7 +11,8 @@ use xgpui_luma::infra::icon::lucide_icon;
 use xgpui_luma::prelude::HasPresenter;
 use xgpui_luma_look_radix::Look;
 
-use super::controls::{Flag, icon_button};
+use opencr_core::tools::ButtonFlag as Flag;
+use super::controls::icon_button;
 use super::{TOP_BAR, Workspace};
 use crate::layout::PanelId;
 

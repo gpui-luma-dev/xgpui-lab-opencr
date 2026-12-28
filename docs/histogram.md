@@ -3,7 +3,7 @@
 Follow a photo from **Open** to **Panels → Histogram**.
 
 1. [Viewport::open_path](../crates/opencr-core/src/viewport/mod.rs) clears the previous counts and sends decoding to GPUI's background executor. The UI installs the decoded photo and requests its first frame before requesting counts. A slow histogram cannot hold up decoding or installation of that photo.
-2. [Workspace::sync_histogram](../apps/bwlab/src/workspace/mod.rs) tells the viewport whether the plot is needed. A closed or collapsed panel, Shift-Tab, and photo-only full screen all suppress new jobs. A job already running may finish.
+2. [Workspace::sync_photo_panels](../apps/bwlab/src/workspace/mod.rs) tells the viewport whether the plot is needed. New jobs stop when all three consumers are hidden or collapsed, including during Shift-Tab and photo-only full screen. A job already running may finish.
 3. [The viewport scheduler](../crates/opencr-core/src/viewport/histogram.rs) starts at most one job per viewport. The foreground task awaits its result, leaving the event loop free. Only the foreground task updates the cached counts and requests a redraw.
 4. [The plot](../crates/opencr-core/src/histogram_view.rs) draws four sets of 256 bins. Moving the panel, zooming, or hiding and revealing an unchanged plot reuses those counts.
 
@@ -24,7 +24,7 @@ To measure the JPEG path headlessly, run `OPENCR_JPEG=/path/to/photo.jpg cargo t
 
 Each swatch toggles one of eleven equal bands of displayed luminance. The channel buttons change the graph only. The checkmark hides or restores all selected bands together. Hiding the panel also hides the hatch.
 
-The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/jpeg_preview.rs). With neutral Levels it samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. With neutral Levels the hatch layer disappears during zoom until the latest matching layer is ready. Neither path counts the red stripes in the histogram.
+The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/jpeg_preview/mod.rs). With neutral Levels it samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. With neutral Levels the hatch layer disappears during zoom until the latest matching layer is ready. Neither path counts the red stripes in the histogram.
 
 ## BW Lab originals
 
