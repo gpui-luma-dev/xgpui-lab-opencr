@@ -84,7 +84,7 @@ pub(crate) struct Workspace {
     controls: Controls,
     layout: Layout,
     hosts: [hosts::Host; 3],
-    dragging_panel: bool,
+    dragging_panel: Option<PanelId>,
     /// The work area under the top bar, as last drawn.
     area: [f32; 2],
     /// Where the last pressed panel header or toolbar grip was held.
@@ -140,7 +140,7 @@ impl Workspace {
             viewport,
             controls,
             hosts: [Some(Side::Left), Some(Side::Right), None].map(|side| hosts::Host::new(side, &layout, cx)),
-            dragging_panel: false,
+            dragging_panel: None,
             layout,
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
@@ -280,7 +280,7 @@ impl Workspace {
     }
 
     fn exit_full_screen(&mut self, _: &ExitFullScreen, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dragging_panel && cx.stop_active_drag(window) {
+        if self.dragging_panel.is_some() && cx.stop_active_drag(window) {
             return;
         }
         if self.full_screen.is_some() {
@@ -336,7 +336,7 @@ impl Workspace {
 
     /// The photo stays on the solid background. Shift+Tab only toggles the controls
     /// above it. Luma presents popups above the workspace.
-    fn work_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn work_area(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let surface = div()
             .flex_1()
             .min_h_0()
@@ -345,14 +345,15 @@ impl Workspace {
         if self.surround_hidden {
             return surface;
         }
-        let panels = self.panel_layers(cx);
+        let panels = self.panel_layers(window, cx);
         surface
             .children(self.tray_open.then(|| self.tray()))
             .child(self.presets_bar())
             // Keep the toolbar reachable, but let a panel drop land over it.
-            .when(self.dragging_panel, |surface| surface.child(self.toolbar(cx)))
+            .when(self.dragging_panel.is_some(), |surface| surface.child(self.toolbar(cx)))
             .children(panels)
-            .when(!self.dragging_panel, |surface| surface.child(self.toolbar(cx)))
+            .when(self.dragging_panel.is_none(), |surface| surface.child(self.toolbar(cx)))
+            .on_drag_move(cx.listener(|_, _: &gpui::DragMoveEvent<hosts::PanelDrag>, _, cx| cx.notify()))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
     }
 }
@@ -380,6 +381,8 @@ impl Render for Workspace {
             let photo = div().debug_selector(|| "photo".into()).size_full().child(self.viewport.clone());
             return root.bg(gpui::black()).child(photo);
         }
-        root.bg(chrome.content_background).child(self.top_bar(&chrome, cx)).child(self.work_area(cx))
+        root.bg(chrome.content_background)
+            .child(self.top_bar(&chrome, cx))
+            .child(self.work_area(window, cx))
     }
 }

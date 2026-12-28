@@ -277,7 +277,11 @@ fn a_dragged_panel_lands_where_it_is_let_go() {
     drag(&mut cx, gpui::point(px(1200.0), px(300.0)));
     assert_eq!(place(&mut cx), Place::Docked(Side::Right));
     let card = |cx: &mut VisualTestContext, selector| cx.debug_bounds(selector).unwrap();
-    assert!(card(&mut cx, "panel-masks").bottom() < card(&mut cx, "panel-inspector").top());
+    let docked = card(&mut cx, "panel-masks");
+    assert!(docked.bottom() < card(&mut cx, "panel-inspector").top());
+    drag(&mut cx, gpui::point(px(700.0), px(300.0)));
+    assert_eq!(card(&mut cx, "panel-masks").size, docked.size);
+    drag(&mut cx, gpui::point(px(1200.0), px(300.0)));
     drag(&mut cx, gpui::point(px(100.0), px(700.0)));
     assert_eq!(place(&mut cx), Place::Docked(Side::Left));
     assert!(card(&mut cx, "panel-loupe").bottom() < card(&mut cx, "panel-masks").top());
@@ -479,19 +483,29 @@ fn a_long_host_scrolls_and_a_scrolled_panel_detaches_at_the_pointer() {
 fn cancelling_a_panel_transfer_leaves_the_stack_intact() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
+    let initial = cx.debug_bounds("panel-masks").unwrap();
+    let pin = cx.debug_bounds("masks-pin").unwrap();
     let from = cx.debug_bounds("masks-handle").unwrap().center();
     let to = cx.debug_bounds("panel-inspector").unwrap().center();
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    window.update(&mut cx, |this, _, _| assert!(this.dragging_panel)).unwrap();
+    let moved = cx.debug_bounds("panel-masks").unwrap();
+    assert_eq!(moved.origin, initial.origin + (to - from));
+    assert_eq!(moved.size, initial.size);
+    assert_eq!(cx.debug_bounds("masks-pin").unwrap().origin, pin.origin + (to - from));
+    let middle = gpui::point(px(640.0), px(270.0));
+    cx.simulate_mouse_move(middle, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("panel-masks").unwrap().origin, initial.origin + (middle - from));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("panel-masks").unwrap(), initial);
     window
         .update(&mut cx, |this, _, _| {
-            assert!(!this.dragging_panel);
+            assert!(this.dragging_panel.is_none());
             assert_eq!(this.layout, Layout::default());
         })
         .unwrap();

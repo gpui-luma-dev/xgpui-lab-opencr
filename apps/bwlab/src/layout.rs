@@ -69,8 +69,8 @@ impl PanelId {
         let offset = ((number - 1) % 7) as f32 * 32.0;
         let x = (area[0] - self.width()) / 2.0 + offset;
         let y = ((area[1] - self.height()) / 3.0 + offset).min((area[1] - self.height() - GAP).max(0.0));
-        let at = Anchor::new(clamp(self, [x, y], area), [self.width(), HEADER], area);
-        Place::Float { at, height: self.height() }
+        let at = Anchor::new(clamp(self.width(), [x, y], area), [self.width(), HEADER], area);
+        Place::Float { at, width: self.width(), height: self.height() }
     }
 
     /// The height outside a dock. The inspector docked takes what its side has left.
@@ -91,9 +91,10 @@ pub enum Side {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
-    /// Floating where it was put, as tall as it was when picked up.
+    /// Floating where it was put, at the size it had when picked up.
     Float {
         at: Anchor,
+        width: f32,
         height: f32,
     },
     Docked(Side),
@@ -279,17 +280,16 @@ impl Layout {
 
     /// Float `id` with its corner at `position`, or as near as the area allows.
     pub fn move_to(&mut self, id: PanelId, position: [f32; 2], area: [f32; 2]) {
-        let [x, y] = clamp(id, position, area);
-        // Moving a panel doesn't resize it.
-        let height = match self.panel(id).place {
-            Place::Float { height, .. } => height,
-            Place::Docked(_) if !self.panel(id).collapsed => {
-                self.rect(id, area).map_or(id.height(), |rect| rect.height)
+        let panel = self.panel(id);
+        let (width, height) = match panel.place {
+            Place::Float { width, height, .. } => (width, height),
+            Place::Docked(_) => {
+                let Some(rect) = self.rect(id, area) else { return };
+                (rect.width, if panel.collapsed { id.height() } else { rect.height })
             }
-            _ => id.height(),
         };
-        let at = Anchor::new([x, y], [id.width(), HEADER], area);
-        self.place(id, Place::Float { at, height });
+        let at = Anchor::new(clamp(width, position, area), [width, HEADER], area);
+        self.place(id, Place::Float { at, width, height });
         self.raise(id);
     }
 
@@ -369,12 +369,9 @@ impl Layout {
         }
         for id in self.members(None) {
             let panel = self.panel(id);
-            if let Place::Float { at, height } = panel.place {
-                let [x, y] = clamp(id, at.resolve([id.width(), HEADER], area), area);
-                panels.push((
-                    id,
-                    Rect { x, y, width: id.width(), height: if panel.collapsed { HEADER } else { height } },
-                ));
+            if let Place::Float { at, width, height } = panel.place {
+                let [x, y] = clamp(width, at.resolve([width, HEADER], area), area);
+                panels.push((id, Rect { x, y, width, height: if panel.collapsed { HEADER } else { height } }));
             }
         }
         panels
@@ -382,8 +379,8 @@ impl Layout {
 }
 
 /// Keep the whole width and at least the header of a panel inside the area.
-fn clamp(id: PanelId, position: [f32; 2], area: [f32; 2]) -> [f32; 2] {
-    inside_area(position, [id.width(), HEADER], area)
+fn clamp(width: f32, position: [f32; 2], area: [f32; 2]) -> [f32; 2] {
+    inside_area(position, [width, HEADER], area)
 }
 
 /// The nearest corner to `position` that keeps a box of this size inside the area.

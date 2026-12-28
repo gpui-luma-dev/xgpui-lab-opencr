@@ -4,20 +4,24 @@ use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Point
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 
-use super::hosts::Binding;
+use super::hosts::PanelDrag;
+use xgpui_luma::infra::drag_drop::bind_drag_source;
 use super::{Workspace, style};
 use crate::layout::{HEADER, PanelId, Place, Rect};
 
 impl Workspace {
-    pub(super) fn panel(&self, id: PanelId, rect: Rect, binding: &Binding, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn panel(&self, id: PanelId, rect: Rect, cx: &mut Context<Self>) -> AnyElement {
         let chrome = self.look.chrome();
         let key = id.key();
         let panel = self.layout.panel(id);
         // Measure the scrolled header rather than using the unscrolled row position.
         let origin = Rc::new(Cell::new(Point::default()));
         let measured = origin.clone();
-        style::card(&chrome)
-            .when(matches!(panel.place, Place::Docked(_)), |card| card.block_mouse_except_scroll())
+        style::panel_surface(&chrome)
+            .when(self.dragging_panel != Some(id), |card| match panel.place {
+                Place::Docked(_) => card.block_mouse_except_scroll(),
+                Place::Float { .. } => card.occlude(),
+            })
             .on_children_prepainted(move |children, _, _| {
                 if let Some(header) = children.first() {
                     measured.set(header.origin - gpui::point(px(1.0), px(1.0)));
@@ -37,18 +41,12 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.change(cx, |layout| layout.raise(id))),
             )
-            .child(self.panel_header(id, binding, origin, cx))
+            .child(self.panel_header(id, origin, cx))
             .when(!panel.collapsed, |card| card.child(panel_body(id, &chrome)))
             .into_any_element()
     }
 
-    fn panel_header(
-        &self,
-        id: PanelId,
-        binding: &Binding,
-        origin: Rc<Cell<Point<Pixels>>>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn panel_header(&self, id: PanelId, origin: Rc<Cell<Point<Pixels>>>, cx: &mut Context<Self>) -> impl IntoElement {
         let controls = self.controls.panel(id);
         let key = id.key();
         // The title drags the panel too, as a window's title bar would.
@@ -75,7 +73,7 @@ impl Workspace {
             .gap(px(2.0))
             .child(controls.grip.clone())
             .child(title);
-        if !self.layout.panel(id).pinned {
+        if !self.layout.panel(id).pinned && self.dragging_panel.is_none() {
             let source = div()
                 .id(SharedString::from(format!("{}-source", id.key())))
                 .absolute()
@@ -85,7 +83,18 @@ impl Workspace {
                         this.grab = event.position - origin.get();
                     }
                 }));
-            handle = handle.child(binding.bind_row(source, Some(vec![id]), id.title().into(), cx));
+            let side = match self.layout.panel(id).place {
+                Place::Docked(side) => Some(side),
+                Place::Float { .. } => None,
+            };
+            let drag = PanelDrag::new(cx.entity_id(), side, vec![id]).unwrap();
+            handle = handle.child(bind_drag_source(
+                source.cursor_grab(),
+                drag,
+                |_, _, _, cx| cx.new(|_| gpui::Empty),
+                cx,
+                Workspace::panel_drag_event,
+            ));
         }
         div()
             .flex_none()
