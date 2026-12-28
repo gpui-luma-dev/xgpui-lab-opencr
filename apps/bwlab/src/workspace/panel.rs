@@ -1,23 +1,28 @@
 //! A panel: a header that drags, docks, pins, collapses and closes it, over its body.
-use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px};
+use std::{rc::Rc, cell::Cell};
+use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Point, Pixels, div, prelude::*, px};
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 
-use super::move_handle::{Movable, draggable};
+use super::hosts::Binding;
 use super::{Workspace, style};
 use crate::layout::{HEADER, PanelId, Place, Rect};
 
 impl Workspace {
-    pub(super) fn panel(&self, id: PanelId, rect: Rect, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn panel(&self, id: PanelId, rect: Rect, binding: &Binding, cx: &mut Context<Self>) -> AnyElement {
         let chrome = self.look.chrome();
         let key = id.key();
         let panel = self.layout.panel(id);
-        let radius = if matches!(panel.place, Place::Docked(_)) {
-            0.0
-        } else {
-            style::RADIUS
-        };
+        // Measure the scrolled header rather than using the unscrolled row position.
+        let origin = Rc::new(Cell::new(Point::default()));
+        let measured = origin.clone();
         style::card(&chrome)
+            .when(matches!(panel.place, Place::Docked(_)), |card| card.block_mouse_except_scroll())
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(header) = children.first() {
+                    measured.set(header.origin - gpui::point(px(1.0), px(1.0)));
+                }
+            })
             .id(SharedString::from(key.clone()))
             .debug_selector(move || format!("panel-{key}"))
             .absolute()
@@ -28,17 +33,22 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(radius))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.change(cx, |layout| layout.raise(id))),
             )
-            .child(self.panel_header(id, cx))
+            .child(self.panel_header(id, binding, origin, cx))
             .when(!panel.collapsed, |card| card.child(panel_body(id, &chrome)))
             .into_any_element()
     }
 
-    fn panel_header(&self, id: PanelId, cx: &mut Context<Self>) -> impl IntoElement {
+    fn panel_header(
+        &self,
+        id: PanelId,
+        binding: &Binding,
+        origin: Rc<Cell<Point<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let controls = self.controls.panel(id);
         let key = id.key();
         // The title drags the panel too, as a window's title bar would.
@@ -54,14 +64,29 @@ impl Workspace {
             .whitespace_nowrap()
             .text_ellipsis()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(id.title())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.hold(Movable::Panel(id), event.position, cx)
-                }),
-            )
-            .when(!self.layout.panel(id).pinned, |title| draggable(title.cursor_grab(), Movable::Panel(id)));
+            .child(id.title());
+        let mut handle = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(controls.grip.clone())
+            .child(title);
+        if !self.layout.panel(id).pinned {
+            let source = div()
+                .id(SharedString::from(format!("{}-source", id.key())))
+                .absolute()
+                .inset_0()
+                .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    if event.button == MouseButton::Left {
+                        this.grab = event.position - origin.get();
+                    }
+                }));
+            handle = handle.child(binding.bind_row(source, Some(vec![id]), id.title().into(), cx));
+        }
         div()
             .flex_none()
             .h(px(HEADER))
@@ -69,8 +94,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .child(controls.grip.clone())
-            .child(title)
+            .child(handle)
             .child(controls.menu.clone())
             .child(controls.pin.clone())
             .child(controls.collapse.clone())

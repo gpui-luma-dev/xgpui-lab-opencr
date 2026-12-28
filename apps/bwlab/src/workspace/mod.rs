@@ -1,6 +1,7 @@
 //! The window: a top bar over the work area, where the photo sits between the panel columns, with
 //! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
 mod controls;
+mod hosts;
 mod move_handle;
 mod panel;
 mod style;
@@ -82,6 +83,8 @@ pub(crate) struct Workspace {
     viewport: Entity<Viewport>,
     controls: Controls,
     layout: Layout,
+    hosts: [hosts::Host; 3],
+    dragging_panel: bool,
     /// The work area under the top bar, as last drawn.
     area: [f32; 2],
     /// Where the last pressed panel header or toolbar grip was held.
@@ -136,6 +139,8 @@ impl Workspace {
             focus_scope,
             viewport,
             controls,
+            hosts: [Some(Side::Left), Some(Side::Right), None].map(|side| hosts::Host::new(side, &layout, cx)),
+            dragging_panel: false,
             layout,
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
@@ -175,7 +180,10 @@ impl Workspace {
         self.sync_layout(cx);
     }
 
-    fn sync_layout(&self, cx: &mut Context<Self>) {
+    fn sync_layout(&mut self, cx: &mut Context<Self>) {
+        for host in &mut self.hosts {
+            host.sync(&self.layout, cx);
+        }
         for id in self.layout.ids() {
             let controls = self.controls.panel(id);
             let pinned = self.layout.panel(id).pinned;
@@ -272,6 +280,9 @@ impl Workspace {
     }
 
     fn exit_full_screen(&mut self, _: &ExitFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging_panel && cx.stop_active_drag(window) {
+            return;
+        }
         if self.full_screen.is_some() {
             self.toggle_full_screen(&ToggleFullScreen, window, cx);
         } else {
@@ -325,7 +336,7 @@ impl Workspace {
 
     /// The photo stays on the solid background. Shift+Tab only toggles the controls
     /// above it. Luma presents popups above the workspace.
-    fn work_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn work_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let surface = div()
             .flex_1()
             .min_h_0()
@@ -334,14 +345,14 @@ impl Workspace {
         if self.surround_hidden {
             return surface;
         }
-        let panels: Vec<_> =
-            self.layout.arrange(self.area).into_iter().map(|(id, rect)| self.panel(id, rect, cx)).collect();
+        let panels = self.panel_layers(cx);
         surface
             .children(self.tray_open.then(|| self.tray()))
             .child(self.presets_bar())
+            // Keep the toolbar reachable, but let a panel drop land over it.
+            .when(self.dragging_panel, |surface| surface.child(self.toolbar(cx)))
             .children(panels)
-            // Over the panels, so it can't be lost under one.
-            .child(self.toolbar(cx))
+            .when(!self.dragging_panel, |surface| surface.child(self.toolbar(cx)))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
     }
 }

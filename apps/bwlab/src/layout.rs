@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 /// The height of a panel's header, all that shows of a collapsed one.
 pub const HEADER: f32 = 36.0;
 /// The space between panels, and between a panel and the edge.
-const GAP: f32 = 16.0;
-/// The columns kept for panels on each side. The photo stays between them, whatever the panels do.
+pub const GAP: f32 = 16.0;
+/// Side hosts and initial fit margins.
 pub const LEFT_COLUMN: f32 = 292.0;
 pub const RIGHT_COLUMN: f32 = 340.0;
 /// The space between the pieces stacked under the photo.
@@ -17,7 +17,7 @@ pub const PRESETS_BAR: f32 = 44.0;
 pub const TRAY: f32 = 132.0;
 /// The height kept under the photo for the toolbar.
 const TOOLBAR_ROW: f32 = 44.0;
-/// The least a docked inspector keeps when it shares its side with panels at home.
+/// Minimum inspector height before a stack starts scrolling.
 const INSPECTOR_MIN: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,6 +65,14 @@ impl PanelId {
         }
     }
 
+    fn blank_position(self, number: usize, area: [f32; 2]) -> Place {
+        let offset = ((number - 1) % 7) as f32 * 32.0;
+        let x = (area[0] - self.width()) / 2.0 + offset;
+        let y = ((area[1] - self.height()) / 3.0 + offset).min((area[1] - self.height() - GAP).max(0.0));
+        let at = Anchor::new(clamp(self, [x, y], area), [self.width(), HEADER], area);
+        Place::Float { at, height: self.height() }
+    }
+
     /// The height outside a dock. The inspector docked takes what its side has left.
     fn height(self) -> f32 {
         match self {
@@ -81,11 +89,8 @@ pub enum Side {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
-    /// Floating where the layout starts it.
-    #[default]
-    Home,
     /// Floating where it was put, as tall as it was when picked up.
     Float {
         at: Anchor,
@@ -119,12 +124,18 @@ impl Anchor {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     pub place: Place,
     pub pinned: bool,
     pub collapsed: bool,
     pub hidden: bool,
+}
+
+impl Panel {
+    fn new(place: Place) -> Self {
+        Self { place, pinned: false, collapsed: false, hidden: false }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,7 +172,7 @@ pub fn toolbar_home(area: Rect, image: Option<[u32; 2]>, toolbar_width: f32) -> 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     panels: BTreeMap<PanelId, Panel>,
-    /// Back to front.
+    /// Filter by side for stack order or by floating placement for back-to-front order.
     order: Vec<PanelId>,
     /// Where the toolbar was put; unset, it follows the photo.
     toolbar: Option<Anchor>,
@@ -169,7 +180,7 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        let panels = PanelId::BUILT_INS.map(|id| (id, Panel::default())).into();
+        let panels = PanelId::BUILT_INS.map(|id| (id, Panel::new(Place::Docked(id.home_side().unwrap())))).into();
         Self { panels, order: PanelId::BUILT_INS.to_vec(), toolbar: None }
     }
 }
@@ -182,9 +193,8 @@ impl Layout {
     pub fn add_blank_panel(&mut self, area: [f32; 2]) -> PanelId {
         let number = self.panels.len() - PanelId::BUILT_INS.len() + 1;
         let id = PanelId::Blank(number);
-        self.panels.insert(id, Panel::default());
+        self.panels.insert(id, Panel::new(id.blank_position(number, area)));
         self.order.push(id);
-        self.reset(id, area);
         id
     }
 
@@ -204,18 +214,46 @@ impl Layout {
     }
 
     pub fn dock(&mut self, id: PanelId, side: Side) {
+        if self.panel(id).place != Place::Docked(side) {
+            self.insert(id, side, None);
+        }
+    }
+
+    pub fn insert(&mut self, id: PanelId, side: Side, before: Option<PanelId>) {
+        if self.panel(id).pinned || before == Some(id) {
+            return;
+        }
+        // Ignore drops in either gap adjacent to the source, including a last-row append.
+        if self.panel(id).place == Place::Docked(side)
+            && self.members(Some(side)).skip_while(|key| *key != id).nth(1) == before
+        {
+            return;
+        }
+        self.order.retain(|key| *key != id);
+        let index =
+            before.and_then(|key| self.order.iter().position(|other| *other == key)).unwrap_or(self.order.len());
+        self.order.insert(index, id);
         self.place(id, Place::Docked(side));
+    }
+
+    pub fn members(&self, side: Option<Side>) -> impl Iterator<Item = PanelId> + '_ {
+        self.order.iter().copied().filter(move |&id| {
+            let panel = self.panel(id);
+            !panel.hidden
+                && match panel.place {
+                    Place::Docked(host) => Some(host) == side,
+                    Place::Float { .. } => side.is_none(),
+                }
+        })
     }
 
     pub fn reset(&mut self, id: PanelId, area: [f32; 2]) {
         if let PanelId::Blank(number) = id {
-            let offset = ((number - 1) % 7) as f32 * 32.0;
-            let x = (area[0] - id.width()) / 2.0 + offset;
-            let y = ((area[1] - id.height()) / 3.0 + offset).min((area[1] - id.height() - GAP).max(0.0));
-            let at = Anchor::new(clamp(id, [x, y], area), [id.width(), HEADER], area);
-            self.place(id, Place::Float { at, height: id.height() });
+            self.place(id, id.blank_position(number, area));
         } else {
-            self.place(id, Place::Home);
+            let side = id.home_side().unwrap();
+            let before = self.members(Some(side)).find(|&key| key > id);
+            self.insert(id, side, before);
         }
     }
 
@@ -245,7 +283,9 @@ impl Layout {
         // Moving a panel doesn't resize it.
         let height = match self.panel(id).place {
             Place::Float { height, .. } => height,
-            Place::Home if !self.panel(id).collapsed => self.rect(id, area).map_or(id.height(), |rect| rect.height),
+            Place::Docked(_) if !self.panel(id).collapsed => {
+                self.rect(id, area).map_or(id.height(), |rect| rect.height)
+            }
             _ => id.height(),
         };
         let at = Anchor::new([x, y], [id.width(), HEADER], area);
@@ -264,7 +304,9 @@ impl Layout {
     }
 
     pub fn raise(&mut self, id: PanelId) {
-        if let Some(from) = self.order.iter().position(|&panel| panel == id) {
+        if matches!(self.panel(id).place, Place::Float { .. })
+            && let Some(from) = self.order.iter().position(|&panel| panel == id)
+        {
             self.order[from..].rotate_left(1);
         }
     }
@@ -294,98 +336,48 @@ impl Layout {
         }
     }
 
-    /// The visible panels' rectangles in an area of this size, back to front. Positions are clamped
-    /// here, so a shrinking window can't leave a panel out of reach.
+    /// Unscrolled row geometry. The SDK scroll handle positions the actual rows.
     pub fn arrange(&self, area: [f32; 2]) -> Vec<(PanelId, Rect)> {
-        let [width, height] = area;
         let mut panels = Vec::new();
-        // The bottom of what is docked on each side.
-        let mut docked_to = [0.0_f32; 2];
-
         for side in [Side::Left, Side::Right] {
-            let docked: Vec<PanelId> = self
-                .ids()
-                .filter(|&id| !self.panel(id).hidden && self.panel(id).place == Place::Docked(side))
-                .collect();
-            // What the panels at home on this side need below the dock.
-            let reserved: f32 = self.at_home(side).map(|id| self.height_at_home(id) + GAP).sum();
             let column = if side == Side::Left { LEFT_COLUMN } else { RIGHT_COLUMN };
-            let mut top = 0.0;
-            for (position, &id) in docked.iter().enumerate() {
-                // Leave each panel below at least its header.
-                let below = (docked.len() - position - 1) as f32 * HEADER;
-                let available = (height - top - below).max(HEADER);
-                let wanted = match id {
-                    _ if self.panel(id).collapsed => HEADER,
-                    PanelId::Inspector => (available - reserved).max(INSPECTOR_MIN),
-                    _ => id.height(),
-                };
-                let wide = id.width().min(column);
-                let x = if side == Side::Left { 0.0 } else { width - wide };
-                let rect = Rect { x, y: top, width: wide, height: wanted.min(available) };
-                top += rect.height;
-                panels.push((id, rect));
-            }
-            docked_to[side as usize] = top;
-        }
-
-        // Panels at home keep to their column, below whatever is docked there.
-        let mut home = BTreeMap::new();
-        for side in [Side::Left, Side::Right] {
-            let docked = docked_to[side as usize];
-            let mut free = if docked > 0.0 { docked + GAP } else { GAP };
-            for id in self.at_home(side) {
-                let x = if side == Side::Left {
-                    GAP
-                } else {
-                    width - id.width() - GAP
-                };
-                let start = if id == PanelId::Loupe {
-                    GAP + PanelId::Masks.height() + GAP
-                } else {
-                    GAP
-                };
-                let y = free.max(start);
-                free = y + self.height_at_home(id) + GAP;
-                home.insert(id, [x, y]);
-            }
-        }
-
-        for &id in &self.order {
-            let panel = self.panel(id);
-            if panel.hidden || matches!(panel.place, Place::Docked(_)) {
-                continue;
-            }
-            let wanted = match panel.place {
-                Place::Float { at, .. } => at.resolve([id.width(), HEADER], area),
-                _ => home[&id],
-            };
-            let [x, y] = clamp(id, wanted, area);
-            let tall = if panel.collapsed {
-                HEADER
-            } else if let Place::Float { height, .. } = panel.place {
-                height
-            } else if id == PanelId::Inspector {
-                (height - y - GAP).max(HEADER)
+            let x = if side == Side::Left {
+                GAP
             } else {
-                id.height().min((height - y).max(HEADER))
+                area[0] - column + GAP
             };
-            panels.push((id, Rect { x, y, width: id.width(), height: tall }));
+            let rows: Vec<_> = self.members(Some(side)).collect();
+            let height = |id: PanelId| {
+                if self.panel(id).collapsed {
+                    HEADER
+                } else if id == PanelId::Inspector {
+                    INSPECTOR_MIN
+                } else {
+                    id.height()
+                }
+            };
+            let needed = GAP + rows.iter().map(|&id| height(id) + GAP).sum::<f32>();
+            let mut y = GAP;
+            for id in rows {
+                let mut tall = height(id);
+                if id == PanelId::Inspector && !self.panel(id).collapsed {
+                    tall += (area[1] - needed).max(0.0);
+                }
+                panels.push((id, Rect { x, y, width: column - 2.0 * GAP, height: tall }));
+                y += tall + GAP;
+            }
         }
-
-        panels
-    }
-
-    /// The panels showing at their starting places on `side`, top first.
-    fn at_home(&self, side: Side) -> impl Iterator<Item = PanelId> {
-        PanelId::BUILT_INS.into_iter().filter(move |&id| {
+        for id in self.members(None) {
             let panel = self.panel(id);
-            id.home_side() == Some(side) && !panel.hidden && panel.place == Place::Home
-        })
-    }
-
-    fn height_at_home(&self, id: PanelId) -> f32 {
-        if self.panel(id).collapsed { HEADER } else { id.height() }
+            if let Place::Float { at, height } = panel.place {
+                let [x, y] = clamp(id, at.resolve([id.width(), HEADER], area), area);
+                panels.push((
+                    id,
+                    Rect { x, y, width: id.width(), height: if panel.collapsed { HEADER } else { height } },
+                ));
+            }
+        }
+        panels
     }
 }
 
@@ -431,9 +423,9 @@ mod tests {
             layout.dock(id, Side::Left);
         }
         let [masks, loupe, inspector] = PanelId::BUILT_INS.map(|id| rect(&layout, id));
-        assert_eq!((masks.y, loupe.y, inspector.y), (0.0, 240.0, 540.0));
-        assert_eq!(inspector.height, 310.0);
-        inside(&layout, [1400.0, 300.0]);
+        assert_eq!((masks.y, loupe.y, inspector.y), (16.0, 272.0, 588.0));
+        assert_eq!(inspector.height, 246.0);
+        assert_eq!(layout.rect(PanelId::Inspector, [1400.0, 300.0]).unwrap().height, INSPECTOR_MIN);
     }
 
     #[test]
@@ -443,7 +435,7 @@ mod tests {
         layout.dock(PanelId::Masks, Side::Right);
         layout.nudge(PanelId::Masks, [50.0, 50.0], AREA);
         layout.float(PanelId::Masks, AREA);
-        assert_eq!(layout.panel(PanelId::Masks).place, Place::Home);
+        assert_eq!(layout.panel(PanelId::Masks).place, Place::Docked(Side::Left));
         layout.toggle_pinned(PanelId::Masks);
         layout.dock(PanelId::Masks, Side::Right);
         assert_eq!(layout.panel(PanelId::Masks).place, Place::Docked(Side::Right));
@@ -481,6 +473,7 @@ mod tests {
     #[test]
     fn closing_collapsing_and_raising() {
         let mut layout = Layout::default();
+        layout.float(PanelId::Masks, AREA);
         layout.set_hidden(PanelId::Masks, true);
         layout.set_hidden(PanelId::Loupe, true);
         layout.set_hidden(PanelId::Masks, false);
