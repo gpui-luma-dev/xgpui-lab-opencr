@@ -6,8 +6,35 @@ use xgpui_curve::{
 };
 use super::histogram::{BINS, Histogram};
 
+/// Signed percentages applied after the editable Levels curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BasicAdjustments {
+    pub brightness: i8,
+    pub highlights: i8,
+    pub midtones: i8,
+    pub shadows: i8,
+}
+
+impl BasicAdjustments {
+    fn apply(self, tone: f32) -> f32 {
+        // Smoothly interpolate offsets at the quarter tones. Even opposite
+        // extremes keep the slope positive: 2 * 0.08 * 1.5 / 0.25 < 1.
+        let offsets = [0, self.shadows, self.midtones, self.highlights, 0];
+        let x = tone.clamp(0., 1.) * 4.;
+        let i = (x as usize).min(3);
+        let t = x - i as f32;
+        let weight = t * t * (3. - 2. * t);
+        let percent = |v: i8| f32::from(v.clamp(-100, 100)) / 100.;
+        let offset = percent(offsets[i]) * (1. - weight) + percent(offsets[i + 1]) * weight;
+        let y = x * 0.25 + 0.08 * offset;
+        // Global brightness rolls off toward black and white, preserving both endpoints.
+        y + 0.8 * percent(self.brightness) * y * (1. - y)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Levels {
+    basic: BasicAdjustments,
     black: f32,
     white: f32,
     middle: f32,
@@ -26,11 +53,30 @@ pub enum Handle {
 
 impl Default for Levels {
     fn default() -> Self {
-        Self { black: 0., white: 1., middle: 0.5, shadows: 0.25, highlights: 0.75 }
+        Self {
+            basic: BasicAdjustments::default(),
+            black: 0.,
+            white: 1.,
+            middle: 0.5,
+            shadows: 0.25,
+            highlights: 0.75,
+        }
     }
 }
 
 impl Levels {
+    pub fn basic(self) -> BasicAdjustments {
+        self.basic
+    }
+
+    pub fn with_basic(self, basic: BasicAdjustments) -> Self {
+        Self { basic, ..self }
+    }
+
+    pub fn reset_handles(self) -> Self {
+        Self::default().with_basic(self.basic)
+    }
+
     pub fn point(self, handle: Handle) -> [f32; 2] {
         let mid = self.black + (self.white - self.black) * self.middle;
         match handle {
@@ -73,7 +119,11 @@ impl Levels {
         self.curve()
             .fill_lut_f32_with(&mut lut, LutOptions { domain: Some((0., 1.)), ..Default::default() })
             .expect("finite normalized levels domain");
-        lut
+        if self.basic == BasicAdjustments::default() {
+            lut
+        } else {
+            lut.map(|tone| self.basic.apply(tone))
+        }
     }
 
     pub fn table(self) -> [u8; BINS] {
@@ -115,6 +165,37 @@ impl Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn basic_extremes_preserve_order_and_endpoints() {
+        for bits in 0..16 {
+            let sign = |mask| if bits & mask == 0 { -100 } else { 100 };
+            let basic =
+                BasicAdjustments { brightness: sign(1), highlights: sign(2), midtones: sign(4), shadows: sign(8) };
+            let lut = Levels::default().with_basic(basic).float_table();
+            assert_eq!((lut[0], lut[BINS - 1]), (0., 1.));
+            assert!(lut.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+    }
+
+    #[test]
+    fn basic_ranges_target_quarter_tones() {
+        let tones = [0.25, 0.5, 0.75];
+        for (index, basic) in [
+            BasicAdjustments { shadows: 100, ..Default::default() },
+            BasicAdjustments { midtones: 100, ..Default::default() },
+            BasicAdjustments { highlights: 100, ..Default::default() },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut expected = tones;
+            expected[index] += 0.08;
+            assert_eq!(tones.map(|x| basic.apply(x)), expected);
+        }
+        let darken = BasicAdjustments { brightness: -50, ..Default::default() };
+        assert!(tones.iter().all(|&x| darken.apply(x) < x));
+    }
+
     #[test]
     fn levels_remap_does_not_comb_a_smooth_ramp() {
         let input = Histogram { channels: [[1024; BINS]; 4] };

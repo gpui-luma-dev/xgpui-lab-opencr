@@ -1,5 +1,6 @@
 //! The window: a top bar over the work area, where the photo sits between the panel columns, with
 //! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
+mod basic;
 mod controls;
 mod hosts;
 mod move_handle;
@@ -86,6 +87,7 @@ pub(crate) struct Workspace {
     controls: Controls,
     zones: Entity<ZoneSystem>,
     levels: LevelsEditor,
+    basic: basic::Basic,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -133,7 +135,12 @@ impl Workspace {
             viewport.set_clear_surround(true, cx);
             viewport.set_show_status(false, cx);
         });
-        cx.observe(&viewport, |_, _, cx| cx.notify()).detach();
+        cx.observe(&viewport, |this, viewport, cx| {
+            let v = viewport.read(cx);
+            this.basic.sync(v.has_image(), v.levels().basic(), cx);
+            cx.notify();
+        })
+        .detach();
         // Closing a panel or hiding the surround can take the focused control with it, and the
         // workspace's keys are only heard from inside its focus scope.
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
@@ -146,6 +153,7 @@ impl Workspace {
         })
         .detach();
         let workspace = Self {
+            basic: basic::Basic::new(&look, cx),
             levels: LevelsEditor::new(&look, &viewport, cx),
             zones,
             look,

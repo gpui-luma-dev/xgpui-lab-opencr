@@ -146,7 +146,7 @@ impl Controls {
 
         let reset_levels = icon_button("levels-reset", Icon::RotateCcw, look)
             .on_activate(cx, |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| v.set_levels(Default::default(), cx));
+                this.viewport.update(cx, |v, cx| v.set_levels(v.levels().reset_handles(), cx));
             })
             .spawn(cx);
         Self {

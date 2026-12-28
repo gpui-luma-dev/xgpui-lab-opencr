@@ -798,3 +798,39 @@ fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
     assert_eq!(state(&mut cx), Levels::default());
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
 }
+
+#[test]
+fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
+    use opencr_core::engine::levels::Handle;
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |v, cx| {
+                v.pretend_image([1600, 900]);
+                let mut levels = v.levels();
+                levels.move_to(Handle::Black, 0.1);
+                v.set_levels(levels, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
+    let original = state(&mut cx);
+    for id in ["basic-brightness", "basic-highlights", "basic-midtones", "basic-shadows"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        let target = bounds.center() + gpui::point(bounds.size.width * 0.25, px(0.));
+        cx.simulate_click(target, Modifiers::default());
+        cx.run_until_parked();
+    }
+    let edited = state(&mut cx);
+    let basic = edited.basic();
+    assert!(basic.brightness > 0 && basic.highlights > 0 && basic.midtones > 0 && basic.shadows > 0, "{basic:?}");
+    assert_eq!(edited.reset_handles().basic(), basic);
+    click(&mut cx, "basic-toggle");
+    assert!(cx.debug_bounds("basic-brightness").is_none());
+    click(&mut cx, "basic-toggle");
+    assert_eq!(state(&mut cx), edited);
+    click(&mut cx, "basic-reset");
+    assert_eq!(state(&mut cx), original);
+}
