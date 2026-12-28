@@ -817,7 +817,14 @@ fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
     cx.run_until_parked();
     let state = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
     let original = state(&mut cx);
-    for id in ["basic-brightness", "basic-highlights", "basic-midtones", "basic-shadows"] {
+    for id in [
+        "basic-brightness",
+        "basic-whites",
+        "basic-highlights",
+        "basic-midtones",
+        "basic-shadows",
+        "basic-blacks",
+    ] {
         let bounds = cx.debug_bounds(id).unwrap();
         let target = bounds.center() + gpui::point(bounds.size.width * 0.25, px(0.));
         cx.simulate_click(target, Modifiers::default());
@@ -825,7 +832,15 @@ fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
     }
     let edited = state(&mut cx);
     let basic = edited.basic();
-    assert!(basic.brightness > 0 && basic.highlights > 0 && basic.midtones > 0 && basic.shadows > 0, "{basic:?}");
+    assert!(
+        basic.brightness > 0
+            && basic.highlights > 0
+            && basic.midtones > 0
+            && basic.shadows > 0
+            && basic.whites > 0
+            && basic.blacks > 0,
+        "{basic:?}"
+    );
     assert_eq!(edited.reset_handles().basic(), basic);
     click(&mut cx, "basic-toggle");
     assert!(cx.debug_bounds("basic-brightness").is_none());

@@ -11,22 +11,24 @@ use xgpui_luma::{
 use xgpui_luma_look_radix::{self as radix, Look};
 use super::{Workspace, controls::icon_button};
 
-const ROWS: [(&str, &str); 4] = [
+const ROWS: [(&str, &str); 6] = [
     ("basic-brightness", "Brightness"),
+    ("basic-whites", "Whites"),
     ("basic-highlights", "Highlights"),
     ("basic-midtones", "Midtones"),
     ("basic-shadows", "Shadows"),
+    ("basic-blacks", "Blacks"),
 ];
 
-fn values(basic: BasicAdjustments) -> [i8; 4] {
-    [basic.brightness, basic.highlights, basic.midtones, basic.shadows]
+fn values(basic: BasicAdjustments) -> [i8; 6] {
+    [basic.brightness, basic.whites, basic.highlights, basic.midtones, basic.shadows, basic.blacks]
 }
 
 pub(super) struct Basic {
     header: Entity<Button>,
     collapsed: ButtonFlag,
     reset: Entity<Button>,
-    sliders: [Slider; 4],
+    sliders: [Slider; 6],
 }
 
 impl Basic {
@@ -73,9 +75,16 @@ impl Basic {
                         let levels = v.levels();
                         let mut next = values(levels.basic());
                         next[i] = value.round() as i8;
-                        let [brightness, highlights, midtones, shadows] = next;
+                        let [brightness, whites, highlights, midtones, shadows, blacks] = next;
                         v.set_levels(
-                            levels.with_basic(BasicAdjustments { brightness, highlights, midtones, shadows }),
+                            levels.with_basic(BasicAdjustments {
+                                brightness,
+                                whites,
+                                highlights,
+                                midtones,
+                                shadows,
+                                blacks,
+                            }),
                             cx,
                         );
                     });
@@ -112,7 +121,7 @@ impl Basic {
                         div()
                             .flex()
                             .items_center()
-                            .h(px(27.))
+                            .h(px(25.))
                             .gap(px(8.))
                             .child(div().w(px(68.)).text_right().child(label))
                             .child(div().debug_selector(move || id.into()).flex_1().min_w_0().child(slider.clone()))

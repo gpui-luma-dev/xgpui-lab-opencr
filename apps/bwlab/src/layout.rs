@@ -20,7 +20,7 @@ pub const TRAY: f32 = 132.0;
 /// The height kept under the photo for the toolbar.
 const TOOLBAR_ROW: f32 = 44.0;
 /// Minimum height of the Adjustments panel before a stack starts scrolling.
-const ADJUSTMENTS_MIN: f32 = 200.0;
+const ADJUSTMENTS_MIN: f32 = HEADER + 2. + 24. + 28. + 6. * 25.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PanelId {

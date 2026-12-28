@@ -10,23 +10,25 @@ use super::histogram::{BINS, Histogram};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BasicAdjustments {
     pub brightness: i8,
+    pub whites: i8,
     pub highlights: i8,
     pub midtones: i8,
     pub shadows: i8,
+    pub blacks: i8,
 }
 
 impl BasicAdjustments {
     fn apply(self, tone: f32) -> f32 {
         // Smoothly interpolate offsets at the quarter tones. Even opposite
         // extremes keep the slope positive: 2 * 0.08 * 1.5 / 0.25 < 1.
-        let offsets = [0, self.shadows, self.midtones, self.highlights, 0];
+        let offsets = [self.blacks, self.shadows, self.midtones, self.highlights, self.whites];
         let x = tone.clamp(0., 1.) * 4.;
         let i = (x as usize).min(3);
         let t = x - i as f32;
         let weight = t * t * (3. - 2. * t);
         let percent = |v: i8| f32::from(v.clamp(-100, 100)) / 100.;
         let offset = percent(offsets[i]) * (1. - weight) + percent(offsets[i + 1]) * weight;
-        let y = x * 0.25 + 0.08 * offset;
+        let y = (x * 0.25 + 0.08 * offset).clamp(0., 1.);
         // Global brightness rolls off toward black and white, preserving both endpoints.
         y + 0.8 * percent(self.brightness) * y * (1. - y)
     }
@@ -144,7 +146,16 @@ impl Levels {
         let mut previous = 0;
         for (i, count) in output[..BINS - 1].iter_mut().enumerate() {
             let edge = i as f64 + 0.5;
-            // The final sample is white. Strict comparison keeps flat sections
+            // Lifted blacks and lowered whites can leave empty bins at either end.
+            if edge <= lut[0] {
+                continue;
+            }
+            if edge > lut[BINS - 1] {
+                *count = (cumulative[BINS] - previous) as u32;
+                previous = cumulative[BINS];
+                break;
+            }
+            // Strict comparison keeps flat sections
             // on a half-tone boundary in the upper bin, matching round().
             while lut[lo + 1] < edge {
                 lo += 1;
@@ -166,15 +177,39 @@ impl Levels {
 mod tests {
     use super::*;
     #[test]
-    fn basic_extremes_preserve_order_and_endpoints() {
-        for bits in 0..16 {
+    fn basic_extremes_preserve_order_and_histogram_counts() {
+        for bits in 0..64 {
             let sign = |mask| if bits & mask == 0 { -100 } else { 100 };
-            let basic =
-                BasicAdjustments { brightness: sign(1), highlights: sign(2), midtones: sign(4), shadows: sign(8) };
-            let lut = Levels::default().with_basic(basic).float_table();
-            assert_eq!((lut[0], lut[BINS - 1]), (0., 1.));
+            let basic = BasicAdjustments {
+                brightness: sign(1),
+                highlights: sign(2),
+                midtones: sign(4),
+                shadows: sign(8),
+                whites: sign(16),
+                blacks: sign(32),
+            };
+            let levels = Levels::default().with_basic(basic);
+            let lut = levels.float_table();
+            let mapped = levels.remap(&Histogram { channels: [[100; BINS]; 4] });
+            let counts = mapped.channels[3];
+            assert_eq!(counts.iter().sum::<u32>(), 100 * BINS as u32);
+            let table = levels.table();
+            assert!(counts[..table[0] as usize].iter().all(|&n| n == 0));
+            assert!(counts[table[BINS - 1] as usize + 1..].iter().all(|&n| n == 0));
             assert!(lut.windows(2).all(|pair| pair[0] <= pair[1]));
         }
+    }
+
+    #[test]
+    fn whites_and_blacks_adjust_only_the_outer_quarters() {
+        let compress = BasicAdjustments { blacks: 100, whites: -100, ..Default::default() };
+        let expand = BasicAdjustments { blacks: -100, whites: 100, ..Default::default() };
+        let inner = [0.25, 0.5, 0.75];
+        for basic in [compress, expand] {
+            assert_eq!(inner.map(|x| basic.apply(x)), inner);
+        }
+        assert_eq!([0., 1.].map(|x| compress.apply(x)), [0.08, 0.92]);
+        assert_eq!([0.01, 0.99].map(|x| expand.apply(x)), [0., 1.]);
     }
 
     #[test]
