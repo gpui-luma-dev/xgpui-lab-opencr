@@ -15,8 +15,6 @@ pub const PRESETS_BAR: f32 = 44.0;
 pub const TRAY: f32 = 132.0;
 /// The height kept under the photo for the toolbar.
 const TOOLBAR_ROW: f32 = 44.0;
-/// The space kept around the photo when it has the work area to itself.
-pub const MARGIN: f32 = 50.0;
 /// The least a docked inspector keeps when it shares its side with panels at home.
 const INSPECTOR_MIN: f32 = 200.0;
 
@@ -131,16 +129,14 @@ pub struct Rect {
     pub height: f32,
 }
 
-/// The photo's area. With `photo_only` it has the work area to itself, inside a margin; otherwise it
-/// sits between the panel columns, above the toolbar, the tray and the presets button.
-pub fn photo_rect([width, height]: [f32; 2], tray_open: bool, photo_only: bool) -> Rect {
-    let (x, y, right, bottom) = if photo_only {
-        (MARGIN, MARGIN, MARGIN, MARGIN)
-    } else {
-        let tray = if tray_open { TRAY + EDGE / 2.0 } else { 0.0 };
-        (LEFT_COLUMN, 0.0, RIGHT_COLUMN, PRESETS_BAR + tray + TOOLBAR_ROW + EDGE / 2.0)
-    };
-    Rect { x, y, width: (width - x - right).max(0.0), height: (height - y - bottom).max(0.0) }
+/// Keep the initial framing independent of which workspace controls are visible.
+pub fn photo_rect([width, height]: [f32; 2]) -> Rect {
+    Rect {
+        x: LEFT_COLUMN,
+        y: 0.0,
+        width: (width - LEFT_COLUMN - RIGHT_COLUMN).max(0.0),
+        height: (height - PRESETS_BAR - TOOLBAR_ROW - EDGE / 2.0).max(0.0),
+    }
 }
 
 /// Where the toolbar starts: centered just under the photo as it is fitted into `area`, whatever it

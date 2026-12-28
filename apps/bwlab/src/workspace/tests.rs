@@ -6,7 +6,7 @@ use super::move_handle::NUDGE;
 use super::style::FONT;
 use super::toolbar::INSET;
 use super::*;
-use crate::layout::{EDGE, HEADER, LEFT_COLUMN, MARGIN, Place, RIGHT_COLUMN};
+use crate::layout::{EDGE, HEADER, LEFT_COLUMN, Place, RIGHT_COLUMN};
 
 /// A workspace with the app's keys bound, in a test app.
 fn start() -> (TestAppContext, WindowHandle<Workspace>) {
@@ -134,30 +134,50 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
 }
 
 #[test]
-fn shift_tab_leaves_only_the_photo_and_brings_the_rest_back() {
+fn shift_tab_preserves_the_image_and_restores_the_work_panels() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    // A control in a panel has the focus when the panels go away.
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |viewport, cx| {
+                viewport.pretend_image([1200, 1800]);
+                cx.notify();
+            });
+        })
+        .unwrap();
+    // Trigger a fit after installing the stand-in photo.
+    cx.simulate_resize(size(px(1350.0), px(850.0)));
+    cx.run_until_parked();
+    let image = |cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds("photo").unwrap();
+        let corners = window
+            .update(cx, |this, _, cx| {
+                [[0.0, 0.0], [1.0, 1.0]].map(|point| this.viewport.read(cx).window_point(point).unwrap())
+            })
+            .unwrap();
+        (bounds, corners)
+    };
+    let before = image(&mut cx);
     click(&mut cx, "masks-collapse");
-    click(&mut cx, "tray");
-    let before = cx.debug_bounds("photo").unwrap();
-    let hidden = ["panel-masks", "panel-inspector", "toolbar", "presets-tray", "tray"];
-
-    cx.simulate_keystrokes("shift-tab");
-    cx.run_until_parked();
-    for selector in hidden {
-        assert!(cx.debug_bounds(selector).is_none(), "{selector} is hidden");
+    for tray_open in [false, true] {
+        if tray_open {
+            click(&mut cx, "tray");
+        }
+        assert_eq!(image(&mut cx), before);
+        let controls = ["panel-masks", "panel-loupe", "panel-inspector", "toolbar", "tray", "presets-tray"];
+        let positions = controls.map(|name| cx.debug_bounds(name));
+        assert_eq!(cx.debug_bounds("presets-tray").is_some(), tray_open);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        for selector in controls {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector} is hidden");
+        }
+        assert_eq!(image(&mut cx), before);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(controls.map(|name| cx.debug_bounds(name)), positions);
+        assert_eq!(image(&mut cx), before);
     }
-    let alone = cx.debug_bounds("photo").unwrap();
-    assert_eq!(alone.origin, gpui::point(px(MARGIN), px(TOP_BAR + MARGIN)));
-    assert_eq!(alone.size, size(px(1400.0 - 2.0 * MARGIN), px(900.0 - TOP_BAR - 2.0 * MARGIN)));
-
-    cx.simulate_keystrokes("shift-tab");
-    cx.run_until_parked();
-    for selector in hidden {
-        assert!(cx.debug_bounds(selector).is_some(), "{selector} is back");
-    }
-    assert_eq!(cx.debug_bounds("photo").unwrap(), before);
 }
 
 #[test]

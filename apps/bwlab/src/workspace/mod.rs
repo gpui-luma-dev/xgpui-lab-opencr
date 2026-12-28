@@ -84,7 +84,7 @@ pub(crate) struct Workspace {
     grab: Point<Pixels>,
     tray_open: bool,
     /// Only the top bar and the photo are shown.
-    photo_only: bool,
+    surround_hidden: bool,
     full_screen: Option<FullScreen>,
     /// Stand-ins until presets exist. The tray fits however many there are.
     presets: Vec<SharedString>,
@@ -135,7 +135,7 @@ impl Workspace {
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
             tray_open: false,
-            photo_only: false,
+            surround_hidden: false,
             full_screen: None,
             presets: (1..=12).map(|number| format!("Preset {number}").into()).collect(),
             #[cfg(target_os = "macos")]
@@ -223,7 +223,7 @@ impl Workspace {
     }
 
     fn toggle_surround(&mut self, _: &ToggleSurround, _: &mut Window, cx: &mut Context<Self>) {
-        self.photo_only = !self.photo_only;
+        self.surround_hidden = !self.surround_hidden;
         cx.notify();
     }
 
@@ -298,9 +298,10 @@ impl Workspace {
             .children(self.controls.top_bar.iter().cloned())
     }
 
-    /// Everything under the top bar, later children over earlier ones.
+    /// The photo stays on the solid background. Shift+Tab only toggles the controls
+    /// above it. Luma presents popups above the workspace.
     fn work_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let photo = photo_rect(self.area, self.tray_open, self.photo_only);
+        let photo = photo_rect(self.area);
         let surface = div().flex_1().min_h_0().relative().child(
             div()
                 .debug_selector(|| "photo".into())
@@ -311,7 +312,7 @@ impl Workspace {
                 .h(px(photo.height))
                 .child(self.viewport.clone()),
         );
-        if self.photo_only {
+        if self.surround_hidden {
             return surface;
         }
         let panels: Vec<_> =
