@@ -25,14 +25,13 @@ use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
 
 use self::controls::Controls;
-use crate::layout::{FIT_BOTTOM, LEFT_COLUMN, Layout, PanelId, RIGHT_COLUMN, Side};
+use crate::layout::{FIT_BOTTOM, FIT_SIDE, FIT_TOP, Layout, PanelId, Side, TOP_BAR};
 
-const TOP_BAR: f32 = 48.0;
 const WINDOW_SIZE: [f32; 2] = [1400.0, 900.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
 
 fn fit_insets() -> gpui::Edges<Pixels> {
-    gpui::Edges { left: px(LEFT_COLUMN), right: px(RIGHT_COLUMN), top: px(0.0), bottom: px(FIT_BOTTOM) }
+    gpui::Edges { left: px(FIT_SIDE), right: px(FIT_SIDE), top: px(FIT_TOP), bottom: px(FIT_BOTTOM) }
 }
 
 actions!(

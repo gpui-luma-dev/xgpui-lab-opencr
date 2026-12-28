@@ -95,7 +95,7 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
     cx.run_until_parked();
     let photo = cx.debug_bounds("photo").unwrap();
     let toolbar = cx.debug_bounds("toolbar").unwrap();
-    let bottom = photo.center().y - px(FIT_BOTTOM / 2.0) + (photo.size.width - px(LEFT_COLUMN + RIGHT_COLUMN)) / 6.0;
+    let bottom = px(450.0) + (photo.size.width - px(2.0 * FIT_SIDE)) / 6.0;
     assert!((toolbar.top() - bottom - px(EDGE / 2.0)).abs() < px(1.0), "{toolbar:?} {bottom:?}");
 
     // The grip and buttons sit the same distance inside every edge.
@@ -161,8 +161,8 @@ fn zoom_and_pan_reach_under_the_panels_when_hidden() {
     let left = cx.debug_bounds("panel-masks").unwrap().center();
     let right = cx.debug_bounds("panel-inspector").unwrap().center();
     let fitted = corners(&mut cx);
-    assert!((fitted[0].x - px(LEFT_COLUMN)).abs() < px(0.01));
-    assert!((fitted[1].x - px(1350.0 - RIGHT_COLUMN)).abs() < px(0.01));
+    assert!((fitted[0].x - px(FIT_SIDE)).abs() < px(0.01));
+    assert!((fitted[1].x - px(1350.0 - FIT_SIDE)).abs() < px(0.01));
     zoom(&mut cx, left);
     assert_eq!(corners(&mut cx), fitted, "panels block scroll");
     cx.simulate_keystrokes("shift-tab");
@@ -509,4 +509,28 @@ fn cancelling_a_panel_transfer_leaves_the_stack_intact() {
             assert_eq!(this.layout, Layout::default());
         })
         .unwrap();
+}
+
+#[test]
+fn fitted_photos_stay_centered_in_the_application_window() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    for (image, width, height) in [([3000, 1000], 1350.0, 850.0), ([1000, 3000], 1100.0, 760.0)] {
+        window
+            .update(&mut cx, |this, _, cx| {
+                this.viewport.update(cx, |viewport, _| viewport.pretend_image(image));
+            })
+            .unwrap();
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        for key in ["shift-tab", "shift-tab", "f", "escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            let center = window
+                .update(&mut cx, |this, _, cx| this.viewport.read(cx).window_point([0.5, 0.5]).unwrap())
+                .unwrap();
+            assert!((center.x - px(width / 2.0)).abs() < px(0.01), "{key}: {center:?}");
+            assert!((center.y - px(height / 2.0)).abs() < px(0.01), "{key}: {center:?}");
+        }
+    }
 }

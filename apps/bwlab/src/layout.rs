@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+/// Height of the application bar above the work area.
+pub const TOP_BAR: f32 = 48.0;
 /// The height of a panel's header, all that shows of a collapsed one.
 pub const HEADER: f32 = 36.0;
 /// The space between panels, and between a panel and the edge.
@@ -150,13 +152,21 @@ pub struct Rect {
 /// Room to leave below a fitted photo for the toolbar and presets.
 pub const FIT_BOTTOM: f32 = PRESETS_BAR + TOOLBAR_ROW + EDGE / 2.0;
 
+/// Balance the outer margins in window coordinates. The work area already excludes the top bar.
+pub const FIT_TOP: f32 = FIT_BOTTOM - TOP_BAR;
+pub const FIT_SIDE: f32 = if LEFT_COLUMN > RIGHT_COLUMN {
+    LEFT_COLUMN
+} else {
+    RIGHT_COLUMN
+};
+
 /// Initial framing only. The image layer covers the entire work area.
 pub fn fit_rect([width, height]: [f32; 2]) -> Rect {
     Rect {
-        x: LEFT_COLUMN,
-        y: 0.0,
-        width: (width - LEFT_COLUMN - RIGHT_COLUMN).max(0.0),
-        height: (height - FIT_BOTTOM).max(0.0),
+        x: FIT_SIDE,
+        y: FIT_TOP,
+        width: (width - 2.0 * FIT_SIDE).max(0.0),
+        height: (height - FIT_TOP - FIT_BOTTOM).max(0.0),
     }
 }
 
