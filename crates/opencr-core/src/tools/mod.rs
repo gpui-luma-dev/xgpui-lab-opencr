@@ -29,8 +29,8 @@
 //! ```
 //!
 //! Render [LevelsEditor::view] with the current chrome and pass the viewport's
-//! displayed histogram to [ZoneSystem::view]. The editor reads its own stable
-//! input histogram from the viewport.
+//! displayed histogram to [ZoneSystem::view]. The editor reads the same displayed
+//! histogram directly from the viewport.
 mod levels;
 mod zones;
 

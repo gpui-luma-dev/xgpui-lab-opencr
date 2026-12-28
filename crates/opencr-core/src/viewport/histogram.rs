@@ -53,7 +53,7 @@ impl Viewport {
         self.histogram.mapped.as_ref().or(self.histogram.counts.as_ref())
     }
 
-    /// Stable, pre-levels input for the graph behind the editable curve.
+    /// Cached counts before Levels and basic adjustments. Display panels use [Self::histogram].
     pub fn levels_input(&self) -> Option<&Arc<Histogram>> {
         self.histogram.counts.as_ref()
     }
@@ -156,6 +156,38 @@ mod tests {
     use crate::viewport::{Photo, jpeg::Jpeg};
     use gpui::RenderImage;
     use image::{Frame, Rgba, RgbaImage};
+
+    #[test]
+    fn levels_graph_tracks_displayed_histogram_during_edits_and_reset() {
+        use crate::{engine::levels::BasicAdjustments, tools::LevelsEditor};
+        use gpui::AppContext;
+
+        let app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            let view = cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default());
+            view.update(cx, |v, cx| {
+                let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([128, 128, 128, 255])));
+                let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
+                v.install(Photo::Jpeg(jpeg), cx).unwrap();
+                let mut bins = [0; crate::engine::histogram::BINS];
+                bins[128] = 100;
+                v.histogram.counts = Some(Arc::new(Histogram { channels: [bins; 4] }));
+                let graph = |v: &Viewport| {
+                    let counts = LevelsEditor::graph_counts(v).unwrap();
+                    assert_eq!(counts.channels[3], v.histogram().unwrap().channels[3]);
+                    counts.channels[3]
+                };
+                assert_eq!(graph(v), bins);
+                v.move_level(Handle::Black, 0.25, cx);
+                let moved = graph(v);
+                assert_ne!(moved, bins);
+                v.set_levels(v.levels().with_basic(BasicAdjustments { brightness: 75, ..Default::default() }), cx);
+                assert_ne!(graph(v), moved);
+                v.set_levels(Levels::default(), cx);
+                assert_eq!(graph(v), bins);
+            });
+        });
+    }
 
     #[test]
     fn switching_photos_while_busy_discards_the_old_result_and_caches_the_latest() {
