@@ -1,22 +1,62 @@
 //! A panel: a header that drags, docks, pins, collapses and closes it, over its body.
-use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px};
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 
 use super::move_handle::{Movable, draggable};
 use super::{Workspace, style};
-use crate::layout::{HEADER, PanelId, Place, Rect};
+use crate::layout::{HEADER, PanelId, Place, Rect, Side};
 
 impl Workspace {
+    pub(super) fn drop_side(&self, window: &Window) -> Option<Side> {
+        let pointer = window.mouse_position();
+        Side::at([pointer.x.as_f32(), pointer.y.as_f32() - super::TOP_BAR], self.area)
+    }
+
+    /// Show the final slot without moving the other panels until release.
+    pub(super) fn dock_preview(&self, window: &Window) -> Option<AnyElement> {
+        let id = self.dragging_panel?;
+        let side = self.drop_side(window)?;
+        let mut preview = self.layout.clone();
+        preview.dock(id, side);
+        let rect = preview.rect(id, self.area)?;
+        let accent = self.look.resolve_role(xgpui_luma_look_radix::SemanticRole::Focus).hsla();
+        let chrome = self.look.chrome();
+        Some(
+            div()
+                .debug_selector(|| "dock-preview".into())
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .rounded(px(style::RADIUS))
+                .border_1()
+                .border_color(accent)
+                .bg(accent.opacity(0.10))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .rounded(px(style::RADIUS))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .bg(chrome.panel_background)
+                        .text_color(chrome.body_text)
+                        .child(match side {
+                            Side::Left => "Dock left",
+                            Side::Right => "Dock right",
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn panel(&self, id: PanelId, rect: Rect, cx: &mut Context<Self>) -> AnyElement {
         let chrome = self.look.chrome();
         let key = id.key();
         let panel = self.layout.panel(id);
-        let radius = if matches!(panel.place, Place::Docked(_)) {
-            0.0
-        } else {
-            style::RADIUS
-        };
         style::card(&chrome)
             .id(key)
             .debug_selector(move || format!("panel-{key}"))
@@ -28,7 +68,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(radius))
+            .when(matches!(panel.place, Place::Float { .. }), |card| card.shadow_md())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.change(cx, |layout| layout.raise(id))),

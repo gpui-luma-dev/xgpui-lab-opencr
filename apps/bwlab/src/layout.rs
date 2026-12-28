@@ -17,7 +17,7 @@ pub const TRAY: f32 = 132.0;
 const TOOLBAR_ROW: f32 = 44.0;
 /// The space kept around the photo when it has the work area to itself.
 pub const MARGIN: f32 = 50.0;
-/// The least a docked inspector keeps when it shares its side with panels at home.
+/// Preferred minimum before a short dock compresses all expanded panels.
 const INSPECTOR_MIN: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,11 +77,25 @@ pub enum Side {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+impl Side {
+    pub fn column(self, [width, height]: [f32; 2]) -> Rect {
+        let (x, width) = match self {
+            Self::Left => (0.0, LEFT_COLUMN),
+            Self::Right => (width - RIGHT_COLUMN, RIGHT_COLUMN),
+        };
+        Rect { x, y: 0.0, width, height }
+    }
+
+    pub fn at([x, y]: [f32; 2], area: [f32; 2]) -> Option<Self> {
+        [Self::Left, Self::Right].into_iter().find(|side| {
+            let column = side.column(area);
+            (column.x..column.x + column.width).contains(&x) && (0.0..column.height).contains(&y)
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
-    /// Floating where the layout starts it.
-    #[default]
-    Home,
     /// Floating where it was put, as tall as it was when picked up.
     Float {
         at: Anchor,
@@ -115,7 +129,7 @@ impl Anchor {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     pub place: Place,
     pub pinned: bool,
@@ -164,7 +178,13 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { panels: Default::default(), order: PanelId::ALL, toolbar: None }
+        let panels = PanelId::ALL.map(|id| Panel {
+            place: Place::Docked(id.home_side()),
+            pinned: false,
+            collapsed: false,
+            hidden: false,
+        });
+        Self { panels, order: PanelId::ALL, toolbar: None }
     }
 }
 
@@ -189,7 +209,7 @@ impl Layout {
     }
 
     pub fn reset(&mut self, id: PanelId) {
-        self.place(id, Place::Home);
+        self.dock(id, id.home_side());
     }
 
     /// Lift `id` off where it is, just clear of it, so that the change shows.
@@ -218,7 +238,9 @@ impl Layout {
         // Moving a panel doesn't resize it.
         let height = match self.panel(id).place {
             Place::Float { height, .. } => height,
-            Place::Home if !self.panel(id).collapsed => self.rect(id, area).map_or(id.height(), |rect| rect.height),
+            Place::Docked(_) if !self.panel(id).collapsed => {
+                self.rect(id, area).map_or(id.height(), |rect| rect.height)
+            }
             _ => id.height(),
         };
         let at = Anchor::new([x, y], [id.width(), HEADER], area);
@@ -270,95 +292,54 @@ impl Layout {
     /// The visible panels' rectangles in an area of this size, back to front. Positions are clamped
     /// here, so a shrinking window can't leave a panel out of reach.
     pub fn arrange(&self, area: [f32; 2]) -> Vec<(PanelId, Rect)> {
-        let [width, height] = area;
         let mut panels = Vec::new();
-        // The bottom of what is docked on each side.
-        let mut docked_to = [0.0_f32; 2];
-
         for side in [Side::Left, Side::Right] {
-            let docked: Vec<PanelId> = PanelId::ALL
+            let column = side.column(area);
+            let docked: Vec<_> = PanelId::ALL
                 .into_iter()
-                .filter(|&id| !self.panel(id).hidden && self.panel(id).place == Place::Docked(side))
+                .filter(|&id| {
+                    let panel = self.panel(id);
+                    !panel.hidden && panel.place == Place::Docked(side)
+                })
                 .collect();
-            // What the panels at home on this side need below the dock.
-            let reserved: f32 = self.at_home(side).map(|id| self.height_at_home(id) + GAP).sum();
-            let column = if side == Side::Left { LEFT_COLUMN } else { RIGHT_COLUMN };
-            let mut top = 0.0;
-            for (position, &id) in docked.iter().enumerate() {
-                // Leave each panel below at least its header.
-                let below = (docked.len() - position - 1) as f32 * HEADER;
-                let available = (height - top - below).max(HEADER);
-                let wanted = match id {
-                    _ if self.panel(id).collapsed => HEADER,
-                    PanelId::Inspector => (available - reserved).max(INSPECTOR_MIN),
-                    _ => id.height(),
-                };
-                let wide = id.width().min(column);
-                let x = if side == Side::Left { 0.0 } else { width - wide };
-                let rect = Rect { x, y: top, width: wide, height: wanted.min(available) };
-                top += rect.height;
-                panels.push((id, rect));
-            }
-            docked_to[side as usize] = top;
-        }
-
-        // Panels at home keep to their column, below whatever is docked there.
-        let mut home = [[0.0; 2]; 3];
-        for side in [Side::Left, Side::Right] {
-            let docked = docked_to[side as usize];
-            let mut free = if docked > 0.0 { docked + GAP } else { GAP };
-            for id in self.at_home(side) {
-                let x = if side == Side::Left {
-                    GAP
+            // Reserve every header, then share the remaining space between panel bodies.
+            let available = (column.height - GAP - (HEADER + GAP) * docked.len() as f32).max(0.0);
+            let body = |id: PanelId| {
+                if self.panel(id).collapsed {
+                    0.0
+                } else if id == PanelId::Inspector {
+                    INSPECTOR_MIN - HEADER
                 } else {
-                    width - id.width() - GAP
-                };
-                let start = if id == PanelId::Loupe {
-                    GAP + PanelId::Masks.height() + GAP
+                    id.height() - HEADER
+                }
+            };
+            let wanted: f32 = docked.iter().copied().map(body).sum();
+            let scale = if wanted > available { available / wanted } else { 1.0 };
+            let mut y = GAP;
+            for id in docked {
+                let extra = if id == PanelId::Inspector && !self.panel(id).collapsed {
+                    (available - wanted).max(0.0)
                 } else {
-                    GAP
+                    0.0
                 };
-                let y = free.max(start);
-                free = y + self.height_at_home(id) + GAP;
-                home[id as usize] = [x, y];
+                let height = HEADER + body(id) * scale + extra;
+                panels.push((id, Rect { x: column.x + GAP, y, width: column.width - 2.0 * GAP, height }));
+                y += height + GAP;
             }
         }
 
+        // Floating panels always paint above both stacks, in their own z-order.
         for id in self.order {
             let panel = self.panel(id);
-            if panel.hidden || matches!(panel.place, Place::Docked(_)) {
-                continue;
+            if let Place::Float { at, height } = panel.place
+                && !panel.hidden
+            {
+                let [x, y] = clamp(id, at.resolve([id.width(), HEADER], area), area);
+                let height = if panel.collapsed { HEADER } else { height };
+                panels.push((id, Rect { x, y, width: id.width(), height }));
             }
-            let wanted = match panel.place {
-                Place::Float { at, .. } => at.resolve([id.width(), HEADER], area),
-                _ => home[id as usize],
-            };
-            let [x, y] = clamp(id, wanted, area);
-            let tall = if panel.collapsed {
-                HEADER
-            } else if let Place::Float { height, .. } = panel.place {
-                height
-            } else if id == PanelId::Inspector {
-                (height - y - GAP).max(HEADER)
-            } else {
-                id.height().min((height - y).max(HEADER))
-            };
-            panels.push((id, Rect { x, y, width: id.width(), height: tall }));
         }
-
         panels
-    }
-
-    /// The panels showing at their starting places on `side`, top first.
-    fn at_home(&self, side: Side) -> impl Iterator<Item = PanelId> {
-        PanelId::ALL.into_iter().filter(move |&id| {
-            let panel = self.panel(id);
-            id.home_side() == side && !panel.hidden && panel.place == Place::Home
-        })
-    }
-
-    fn height_at_home(&self, id: PanelId) -> f32 {
-        if self.panel(id).collapsed { HEADER } else { id.height() }
     }
 }
 
@@ -404,9 +385,32 @@ mod tests {
             layout.dock(id, Side::Left);
         }
         let [masks, loupe, inspector] = PanelId::ALL.map(|id| rect(&layout, id));
-        assert_eq!((masks.y, loupe.y, inspector.y), (0.0, 240.0, 540.0));
-        assert_eq!(inspector.height, 310.0);
+        assert_eq!((masks.y, loupe.y, inspector.y), (16.0, 272.0, 588.0));
+        assert_eq!(inspector.height, 246.0);
         inside(&layout, [1400.0, 300.0]);
+    }
+
+    #[test]
+    fn a_short_dock_preserves_headers_and_gaps_as_panels_collapse() {
+        let mut layout = Layout::default();
+        let area = [900.0, 512.0];
+        for id in PanelId::ALL {
+            layout.dock(id, Side::Right);
+        }
+        for id in PanelId::ALL {
+            let mut top = GAP;
+            for (panel, rect) in layout.arrange(area) {
+                assert_eq!(rect.y, top);
+                assert_eq!(rect.width, RIGHT_COLUMN - 2.0 * GAP);
+                assert!(rect.height >= HEADER);
+                if layout.panel(panel).collapsed {
+                    assert_eq!(rect.height, HEADER);
+                }
+                top += rect.height + GAP;
+            }
+            assert!((top - area[1]).abs() < 0.001);
+            layout.toggle_collapsed(id);
+        }
     }
 
     #[test]
@@ -416,7 +420,7 @@ mod tests {
         layout.dock(PanelId::Masks, Side::Right);
         layout.nudge(PanelId::Masks, [50.0, 50.0], AREA);
         layout.float(PanelId::Masks, AREA);
-        assert_eq!(layout.panel(PanelId::Masks).place, Place::Home);
+        assert_eq!(layout.panel(PanelId::Masks).place, Place::Docked(Side::Left));
         layout.toggle_pinned(PanelId::Masks);
         layout.dock(PanelId::Masks, Side::Right);
         assert_eq!(layout.panel(PanelId::Masks).place, Place::Docked(Side::Right));
@@ -454,6 +458,8 @@ mod tests {
     #[test]
     fn closing_collapsing_and_raising() {
         let mut layout = Layout::default();
+        layout.float(PanelId::Masks, AREA);
+        layout.float(PanelId::Loupe, AREA);
         layout.set_hidden(PanelId::Masks, true);
         layout.set_hidden(PanelId::Loupe, true);
         layout.set_hidden(PanelId::Masks, false);
