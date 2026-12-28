@@ -13,18 +13,18 @@ publish = false
 opencr-core = { path = "crates/opencr-core" }
 # The released SDK (1.1.0) is still on xgpui 6, so the SDK crates are pinned to a commit.
 # Keep the three revisions the same.
-xgpui-luma = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }
-xgpui-luma-color = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }
-xgpui-luma-look-radix = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "3524bc830d592ae85a1f40c2d0081aa10616a75d" }
+xgpui-luma = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }
+xgpui-luma-color = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }
+xgpui-luma-look-radix = { git = "https://github.com/gpui-luma-dev/xgpui-luma", rev = "10d48b20f9ab335be6d93b11d71f1595febe6c3e" }
 anyhow = "1"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
-gpui = { package = "xgpui", version = "9.0.0" }
-gpui_platform = { package = "xgpui-platform", version = "8.0.0", features = ["font-kit"] }
+gpui = { package = "xgpui", version = "10.0.0" }
+gpui_platform = { package = "xgpui-platform", version = "9.0.0", features = ["font-kit"] }
 image = { version = "0.25", features = ["png"] }
 log = "0.4"
 lucide-svg-static = { package = "lucide-static-svg", version = "1.45.0" }
 xgpui-color = "0.5.1"
-xgpui-shell = "0.9.0"
+xgpui-shell = "0.10.1"
 
 [workspace.lints.clippy]
 style = { level = "allow", priority = -1 }
