@@ -65,6 +65,9 @@ pub struct Viewport {
     show_status: bool,
     /// Show the window around the photo, not the engine's dark surround.
     clear_surround: bool,
+    /// Logical margins used only when fitting, never for painting or hit testing.
+    fit_insets: gpui::Edges<Pixels>,
+    center_locked: bool,
     camera: Camera,
     /// Whether the camera still shows the whole image, so a resize refits it.
     fitted: bool,
@@ -116,6 +119,8 @@ impl Viewport {
             file_name: None,
             show_status: true,
             clear_surround: false,
+            fit_insets: Default::default(),
+            center_locked: false,
             camera: Camera { center: [0.0; 2], zoom: 1.0 },
             fitted: true,
             image: None,
@@ -357,12 +362,62 @@ impl Viewport {
         adjust
     }
 
-    /// The camera that shows all of `image`.
+    /// Keep the image centered in the fit area at every zoom level and disable manual panning.
+    pub fn with_locked_center(mut self) -> Self {
+        self.center_locked = true;
+        self
+    }
+
+    fn refresh_framing(&mut self) {
+        if let Some(image) = self.image {
+            if self.fitted {
+                self.camera = self.fit(image);
+            } else if self.center_locked {
+                self.center_image(image);
+            }
+        }
+    }
+
+    fn center_image(&mut self, image: [u32; 2]) {
+        self.camera.center = image.map(|size| size as f32 / 2.0);
+        self.camera.pan(self.fit_geometry().1);
+    }
+
+    /// Fit inside the unobstructed part of a canvas while allowing pan and zoom across all of it.
+    pub fn set_fit_insets(&mut self, insets: gpui::Edges<Pixels>, cx: &mut Context<Self>) {
+        self.fit_insets = insets;
+        if self.fitted || self.center_locked {
+            self.refresh_framing();
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
+    /// Available extent and its offset from the viewport center, in physical pixels.
+    fn fit_geometry(&self) -> ([u32; 2], [f32; 2]) {
+        let axis = |extent: u32, start: Pixels, end: Pixels| {
+            let start = (start.as_f32() * self.scale).round();
+            let end = (end.as_f32() * self.scale).round();
+            let room = extent as f32 - start - end;
+            if room > 0.0 {
+                (room as u32, (start - end) / 2.0)
+            } else {
+                (extent, 0.0)
+            }
+        };
+        let margins = self.fit_insets;
+        let (width, dx) = axis(self.extent[0], margins.left, margins.right);
+        let (height, dy) = axis(self.extent[1], margins.top, margins.bottom);
+        ([width, height], [dx, dy])
+    }
+
     fn fit(&self, image: [u32; 2]) -> Camera {
-        let mut camera = Camera::fit(self.extent, image);
+        let (extent, offset) = self.fit_geometry();
+        let mut camera = Camera::fit(extent, image);
         if self.cropping.is_some() {
             camera.zoom *= CROP_FIT;
         }
+        camera.pan(offset);
         camera
     }
 
@@ -378,6 +433,8 @@ impl Viewport {
         if refit || (self.fitted && changed) {
             self.fitted = true;
             self.camera = self.fit(size);
+        } else if changed && self.center_locked {
+            self.center_image(size);
         }
     }
 
@@ -555,11 +612,8 @@ impl Viewport {
             return;
         }
         self.extent = extent;
-        if self.fitted
-            && let Some(image) = self.image
-            && !extent.contains(&0)
-        {
-            self.camera = self.fit(image);
+        if !extent.contains(&0) {
+            self.refresh_framing();
         }
         self.render_frame(cx);
         cx.notify();
@@ -578,7 +632,12 @@ impl Viewport {
         }
         let factor = (delta.y.as_f32() * 0.004).exp();
         let min = self.min_zoom();
-        self.camera.zoom_at(self.physical(event.position), factor, min);
+        let anchor = if self.center_locked {
+            self.fit_geometry().1
+        } else {
+            self.physical(event.position)
+        };
+        self.camera.zoom_at(anchor, factor, min);
         self.fitted = false;
         self.render_frame(cx);
         cx.notify();
@@ -602,7 +661,9 @@ impl Viewport {
             cx.notify();
             return;
         }
-        self.drag = Some(event.position);
+        if !self.center_locked {
+            self.drag = Some(event.position);
+        }
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {

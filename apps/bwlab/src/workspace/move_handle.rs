@@ -1,8 +1,8 @@
 //! The move handle: a Luma button, customized here, that drags a floating piece and moves it with
 //! the arrow keys.
 use gpui::{
-    Context, CursorStyle, DragMoveEvent, Empty, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    WeakEntity, point, prelude::*, px,
+    Context, CursorStyle, DragMoveEvent, Empty, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, WeakEntity,
+    point, prelude::*, px,
 };
 use lucide_svg_static::Icon;
 use opencr_core::theme::LookExt;
@@ -18,7 +18,7 @@ use crate::layout::PanelId;
 /// How far an arrow key moves what the handle holds.
 pub(super) const NUDGE: f32 = 16.0;
 
-/// What a handle moves. It is also the payload of the drag.
+/// Both grips accept arrow keys. Panel drags are bound by the SDK ListBox.
 #[derive(Clone, Copy)]
 pub(super) enum Movable {
     Panel(PanelId),
@@ -45,8 +45,11 @@ pub(super) fn move_handle(
                 .px_0()
                 // Capture: the button's own press handler stops the event from going further.
                 .capture_any_mouse_down(move |event: &MouseDownEvent, _, cx| {
-                    if event.button == MouseButton::Left {
-                        let _ = press.update(cx, |this, cx| this.hold(target, event.position, cx));
+                    if event.button == MouseButton::Left && matches!(target, Movable::Toolbar) {
+                        let _ = press.update(cx, |this, cx| {
+                            let [x, y] = this.toolbar_position(cx);
+                            this.grab = event.position - point(px(x), px(y + TOP_BAR));
+                        });
                     }
                 })
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -60,14 +63,13 @@ pub(super) fn move_handle(
                     let _ = nudge.update(cx, |this, cx| this.nudge(target, delta, cx));
                     cx.stop_propagation();
                 })
-                .when(!held.get(), |root| draggable(root.cursor(CursorStyle::OpenHand), target))
+                .when(!held.get(), |root| {
+                    root.cursor(CursorStyle::OpenHand).when(matches!(target, Movable::Toolbar), |root| {
+                        root.on_drag(target, |_, _, _, cx| cx.new(|_| Empty))
+                    })
+                })
         })
         .spawn(cx)
-}
-
-/// Let `element` drag `target`. What it moves follows the pointer itself, so nothing else does.
-pub(super) fn draggable<E: StatefulInteractiveElement>(element: E, target: Movable) -> E {
-    element.on_drag(target, |_, _, _, cx| cx.new(|_| Empty))
 }
 
 impl Workspace {
@@ -76,14 +78,6 @@ impl Workspace {
         match target {
             Movable::Panel(id) => self.layout.rect(id, self.area).map(|rect| [rect.x, rect.y]),
             Movable::Toolbar => Some(self.toolbar_position(cx)),
-        }
-    }
-
-    /// Note where `target` is held, so that a drag keeps that point under the pointer. Taken when
-    /// pressed, not when the drag is recognized.
-    pub(super) fn hold(&mut self, target: Movable, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some([x, y]) = self.corner(target, cx) {
-            self.grab = pointer - point(px(x), px(y + TOP_BAR));
         }
     }
 

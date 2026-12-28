@@ -6,7 +6,7 @@ use super::move_handle::NUDGE;
 use super::style::FONT;
 use super::toolbar::INSET;
 use super::*;
-use crate::layout::{EDGE, HEADER, LEFT_COLUMN, MARGIN, Place, RIGHT_COLUMN};
+use crate::layout::{EDGE, HEADER, LEFT_COLUMN, Place, RIGHT_COLUMN};
 
 /// A workspace with the app's keys bound, in a test app.
 fn start() -> (TestAppContext, WindowHandle<Workspace>) {
@@ -42,11 +42,10 @@ fn the_panel_buttons_and_arrow_keys_change_the_layout() {
     let layout = |cx: &mut VisualTestContext| window.update(cx, |this, _, _| this.layout.clone()).unwrap();
 
     let photo = cx.debug_bounds("photo").unwrap();
-    let docked = cx.debug_bounds("panel-inspector").unwrap();
-    assert!(photo.right() <= docked.left(), "the photo keeps out of the panels' column");
+    assert_eq!(photo, Bounds::new(gpui::point(px(0.0), px(TOP_BAR)), size(px(1400.0), px(900.0 - TOP_BAR))));
 
     // Closing or docking panels leaves it where it is.
-    click(&mut cx, "inspector-close");
+    click(&mut cx, "adjustments-close");
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
 
     click(&mut cx, "masks-collapse");
@@ -96,7 +95,7 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
     cx.run_until_parked();
     let photo = cx.debug_bounds("photo").unwrap();
     let toolbar = cx.debug_bounds("toolbar").unwrap();
-    let bottom = photo.center().y + photo.size.width / 6.0;
+    let bottom = px(450.0) + (photo.size.width - px(2.0 * FIT_SIDE)) / 6.0;
     assert!((toolbar.top() - bottom - px(EDGE / 2.0)).abs() < px(1.0), "{toolbar:?} {bottom:?}");
 
     // The grip and buttons sit the same distance inside every edge.
@@ -134,30 +133,109 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
 }
 
 #[test]
-fn shift_tab_leaves_only_the_photo_and_brings_the_rest_back() {
+fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    // A control in a panel has the focus when the panels go away.
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |viewport, _| viewport.pretend_image([3000, 1000]));
+        })
+        .unwrap();
+    cx.simulate_resize(size(px(1350.0), px(850.0)));
+    cx.run_until_parked();
+    let corners = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                [[0.0, 0.0], [1.0, 1.0]].map(|point| this.viewport.read(cx).window_point(point).unwrap())
+            })
+            .unwrap()
+    };
+    let zoom = |cx: &mut VisualTestContext, position| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(200.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let left = cx.debug_bounds("panel-masks").unwrap().center();
+    let right = cx.debug_bounds("panel-adjustments").unwrap().center();
+    let fitted = corners(&mut cx);
+    assert!((fitted[0].x - px(FIT_SIDE)).abs() < px(0.01));
+    assert!((fitted[1].x - px(1350.0 - FIT_SIDE)).abs() < px(0.01));
+    zoom(&mut cx, left);
+    assert_eq!(corners(&mut cx), fitted, "panels block scroll");
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    zoom(&mut cx, left);
+    let enlarged = corners(&mut cx);
+    assert!(enlarged[1].x > fitted[1].x, "zoom from the left panel area");
+    assert!((enlarged[0].x + enlarged[1].x - px(1350.0)).abs() < px(0.01));
+    assert!((enlarged[0].y + enlarged[1].y - px(850.0)).abs() < px(0.01));
+    let delta = gpui::point(px(-60.0), px(25.0));
+    cx.simulate_mouse_down(right, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(right + delta, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(right + delta, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(corners(&mut cx), enlarged, "dragging cannot pan");
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(corners(&mut cx), enlarged);
+    for key in ["f", "escape"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let [a, b] = corners(&mut cx);
+        assert!((a.x + b.x - px(1350.0)).abs() < px(0.01));
+        assert!((a.y + b.y - px(850.0)).abs() < px(0.01));
+        assert!((b.x - a.x - (enlarged[1].x - enlarged[0].x)).abs() < px(0.01));
+    }
+}
+
+#[test]
+fn shift_tab_preserves_the_image_and_restores_the_work_panels() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |viewport, cx| {
+                viewport.pretend_image([1200, 1800]);
+                cx.notify();
+            });
+        })
+        .unwrap();
+    // Trigger a fit after installing the stand-in photo.
+    cx.simulate_resize(size(px(1350.0), px(850.0)));
+    cx.run_until_parked();
+    let image = |cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds("photo").unwrap();
+        let corners = window
+            .update(cx, |this, _, cx| {
+                [[0.0, 0.0], [1.0, 1.0]].map(|point| this.viewport.read(cx).window_point(point).unwrap())
+            })
+            .unwrap();
+        (bounds, corners)
+    };
+    let before = image(&mut cx);
     click(&mut cx, "masks-collapse");
-    click(&mut cx, "tray");
-    let before = cx.debug_bounds("photo").unwrap();
-    let hidden = ["panel-masks", "panel-inspector", "toolbar", "presets-tray", "tray"];
-
-    cx.simulate_keystrokes("shift-tab");
-    cx.run_until_parked();
-    for selector in hidden {
-        assert!(cx.debug_bounds(selector).is_none(), "{selector} is hidden");
+    for tray_open in [false, true] {
+        if tray_open {
+            click(&mut cx, "tray");
+        }
+        assert_eq!(image(&mut cx), before);
+        let controls = ["panel-masks", "panel-loupe", "panel-adjustments", "toolbar", "tray", "presets-tray"];
+        let positions = controls.map(|name| cx.debug_bounds(name));
+        assert_eq!(cx.debug_bounds("presets-tray").is_some(), tray_open);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        for selector in controls {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector} is hidden");
+        }
+        assert_eq!(image(&mut cx), before);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(controls.map(|name| cx.debug_bounds(name)), positions);
+        assert_eq!(image(&mut cx), before);
     }
-    let alone = cx.debug_bounds("photo").unwrap();
-    assert_eq!(alone.origin, gpui::point(px(MARGIN), px(TOP_BAR + MARGIN)));
-    assert_eq!(alone.size, size(px(1400.0 - 2.0 * MARGIN), px(900.0 - TOP_BAR - 2.0 * MARGIN)));
-
-    cx.simulate_keystrokes("shift-tab");
-    cx.run_until_parked();
-    for selector in hidden {
-        assert!(cx.debug_bounds(selector).is_some(), "{selector} is back");
-    }
-    assert_eq!(cx.debug_bounds("photo").unwrap(), before);
 }
 
 #[test]
@@ -204,11 +282,24 @@ fn a_dragged_panel_lands_where_it_is_let_go() {
     let after = cx.debug_bounds("panel-masks").unwrap();
     assert_eq!(after.origin, before.origin + gpui::point(px(400.0), px(200.0)), "it stays under the pointer");
 
-    // It lands wherever it is let go, edges included.
-    for x in [1200.0, 100.0, 700.0] {
-        drag(&mut cx, gpui::point(px(x), px(300.0)));
-        assert!(matches!(place(&mut cx), Place::Float { .. }), "{x}");
-    }
+    // A drop above Adjustments inserts before it, then the bottom of the left stack appends.
+    drag(&mut cx, gpui::point(px(1200.0), px(300.0)));
+    assert_eq!(place(&mut cx), Place::Docked(Side::Right));
+    let card = |cx: &mut VisualTestContext, selector| cx.debug_bounds(selector).unwrap();
+    let docked = card(&mut cx, "panel-masks");
+    assert!(docked.bottom() < card(&mut cx, "panel-adjustments").top());
+    drag(&mut cx, gpui::point(px(700.0), px(300.0)));
+    assert_eq!(card(&mut cx, "panel-masks").size, docked.size);
+    drag(&mut cx, gpui::point(px(1200.0), px(300.0)));
+    drag(&mut cx, gpui::point(px(100.0), px(700.0)));
+    assert_eq!(place(&mut cx), Place::Docked(Side::Left));
+    assert!(card(&mut cx, "panel-loupe").bottom() < card(&mut cx, "panel-masks").top());
+    drag(&mut cx, gpui::point(px(100.0), px(120.0)));
+    assert!(card(&mut cx, "panel-masks").bottom() < card(&mut cx, "panel-loupe").top());
+    drag(&mut cx, gpui::point(px(100.0), px(540.0)));
+    assert!(card(&mut cx, "panel-loupe").bottom() < card(&mut cx, "panel-masks").top());
+    drag(&mut cx, gpui::point(px(700.0), px(300.0)));
+    assert!(matches!(place(&mut cx), Place::Float { .. }));
 
     // The handle drags as the title does.
     let before = cx.debug_bounds("panel-masks").unwrap();
@@ -293,4 +384,192 @@ fn the_collapse_arrow_turns_with_its_panel() {
         let icon = if collapsed { "masks-collapsed" } else { "masks-expanded" };
         assert!(cx.debug_bounds(icon).is_some(), "{icon}");
     }
+}
+
+#[test]
+fn new_panel_creates_independent_blank_panels() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    click(&mut cx, "masks-collapse");
+
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    for _ in 0..2 {
+        click(&mut cx, "panels");
+        click(&mut cx, "menu-row-new-panel");
+    }
+    let first = cx.debug_bounds("panel-blank-1").unwrap();
+    let second = cx.debug_bounds("panel-blank-2").unwrap();
+    assert_eq!(first.size, size(px(260.0), px(240.0)));
+    assert_ne!(first.origin, second.origin);
+    click(&mut cx, "blank-2-collapse");
+    assert_eq!(cx.debug_bounds("panel-blank-1").unwrap(), first);
+    assert_eq!(cx.debug_bounds("panel-blank-2").unwrap().size.height, px(HEADER));
+    click(&mut cx, "blank-2-close");
+    assert!(cx.debug_bounds("panel-blank-2").is_none());
+    window.update(&mut cx, |this, _, cx| this.panels_command("blank-2", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-blank-2").is_some());
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.panels_command("reset-layout", cx);
+            assert_eq!(this.layout, Layout::default());
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-blank-1").is_none());
+    assert!(cx.debug_bounds("panel-blank-2").is_none());
+}
+
+#[test]
+fn an_empty_host_accepts_a_grip_drop_and_reflows_on_collapse_and_close() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    click(&mut cx, "adjustments-close");
+    let photo = cx.debug_bounds("photo").unwrap();
+    let drag = |cx: &mut VisualTestContext, selector, x, y| {
+        let from = cx.debug_bounds(selector).unwrap().center();
+        let to = gpui::point(px(x), px(y));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from + gpui::point(px(8.0), px(8.0)), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    drag(&mut cx, "masks-grip", 1250.0, 650.0);
+    let masks = cx.debug_bounds("panel-masks").unwrap();
+    assert_eq!(masks.left(), px(1400.0 - RIGHT_COLUMN + crate::layout::GAP));
+    assert_eq!(cx.debug_bounds("panel-loupe").unwrap().top(), masks.top());
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-new-panel");
+    drag(&mut cx, "blank-1-handle", 1250.0, 630.0);
+    assert!(cx.debug_bounds("panel-blank-1").unwrap().top() > masks.bottom());
+    click(&mut cx, "masks-collapse");
+    assert_eq!(cx.debug_bounds("panel-blank-1").unwrap().top(), masks.top() + px(HEADER + crate::layout::GAP));
+    click(&mut cx, "masks-close");
+    assert_eq!(cx.debug_bounds("panel-blank-1").unwrap().top(), masks.top());
+    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
+}
+
+#[test]
+fn a_long_host_scrolls_and_a_scrolled_panel_detaches_at_the_pointer() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            for number in 1..=3 {
+                this.panels_command("new-panel", cx);
+                this.panel_command(PanelId::Blank(number), "left", cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    for _ in 0..6 {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(100.0), px(180.0)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-160.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let last = cx.debug_bounds("panel-blank-3").unwrap();
+    assert!(last.bottom() <= px(900.0), "{last:?}");
+    let from = cx.debug_bounds("blank-3-handle").unwrap().center();
+    let to = gpui::point(px(640.0), px(400.0));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(from + gpui::point(px(10.0), px(0.0)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("panel-blank-3").unwrap().origin, last.origin + (to - from));
+}
+
+#[test]
+fn cancelling_a_panel_transfer_leaves_the_stack_intact() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let initial = cx.debug_bounds("panel-masks").unwrap();
+    let pin = cx.debug_bounds("masks-pin").unwrap();
+    let from = cx.debug_bounds("masks-handle").unwrap().center();
+    let to = cx.debug_bounds("panel-adjustments").unwrap().center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("panel-masks").unwrap();
+    assert_eq!(moved.origin, initial.origin + (to - from));
+    assert_eq!(moved.size, initial.size);
+    assert_eq!(cx.debug_bounds("masks-pin").unwrap().origin, pin.origin + (to - from));
+    let middle = gpui::point(px(640.0), px(270.0));
+    cx.simulate_mouse_move(middle, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("panel-masks").unwrap().origin, initial.origin + (middle - from));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("panel-masks").unwrap(), initial);
+    window
+        .update(&mut cx, |this, _, _| {
+            assert!(this.dragging_panel.is_none());
+            assert_eq!(this.layout, Layout::default());
+        })
+        .unwrap();
+}
+
+#[test]
+fn fitted_photos_stay_centered_in_the_application_window() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    for (image, width, height) in [([3000, 1000], 1350.0, 850.0), ([1000, 3000], 1100.0, 760.0)] {
+        window
+            .update(&mut cx, |this, _, cx| {
+                this.viewport.update(cx, |viewport, _| viewport.pretend_image(image));
+            })
+            .unwrap();
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        for key in ["shift-tab", "shift-tab", "f", "escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            let center = window
+                .update(&mut cx, |this, _, cx| this.viewport.read(cx).window_point([0.5, 0.5]).unwrap())
+                .unwrap();
+            assert!((center.x - px(width / 2.0)).abs() < px(0.01), "{key}: {center:?}");
+            assert!((center.y - px(height / 2.0)).abs() < px(0.01), "{key}: {center:?}");
+        }
+    }
+}
+
+#[test]
+fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let photo = cx.debug_bounds("photo").unwrap();
+    for (item, panel) in [
+        ("menu-row-filters", "panel-filters"),
+        ("menu-row-presets", "panel-presets"),
+        ("menu-row-history", "panel-history"),
+        ("menu-row-original-image", "panel-original-image"),
+        ("menu-row-histogram", "panel-histogram"),
+        ("menu-row-sensitivity", "panel-sensitivity"),
+        ("menu-row-levels-curves", "panel-levels-curves"),
+    ] {
+        assert!(cx.debug_bounds(panel).is_none());
+        click(&mut cx, "panels");
+        click(&mut cx, item);
+        // ListBox applies the measured scroll offset on the following frame.
+        cx.update(|window, app| window.simulate_next_frame(app));
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(panel).unwrap();
+        assert!(bounds.top() >= px(TOP_BAR) && bounds.bottom() <= px(900.0), "{panel} {bounds:?}");
+    }
+    assert!(cx.debug_bounds("presets-tray").is_none());
+    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-reset-layout");
+    window.update(&mut cx, |this, _, _| assert_eq!(this.layout, Layout::default())).unwrap();
 }

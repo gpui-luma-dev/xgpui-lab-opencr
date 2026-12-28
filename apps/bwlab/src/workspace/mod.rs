@@ -1,6 +1,7 @@
 //! The window: a top bar over the work area, where the photo sits between the panel columns, with
 //! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
 mod controls;
+mod hosts;
 mod move_handle;
 mod panel;
 mod style;
@@ -24,11 +25,14 @@ use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
 
 use self::controls::Controls;
-use crate::layout::{Layout, PanelId, Side, photo_rect};
+use crate::layout::{FIT_BOTTOM, FIT_SIDE, FIT_TOP, Layout, PanelId, Side, TOP_BAR};
 
-const TOP_BAR: f32 = 48.0;
 const WINDOW_SIZE: [f32; 2] = [1400.0, 900.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
+
+fn fit_insets() -> gpui::Edges<Pixels> {
+    gpui::Edges { left: px(FIT_SIDE), right: px(FIT_SIDE), top: px(FIT_TOP), bottom: px(FIT_BOTTOM) }
+}
 
 actions!(
     bwlab,
@@ -78,13 +82,15 @@ pub(crate) struct Workspace {
     viewport: Entity<Viewport>,
     controls: Controls,
     layout: Layout,
+    hosts: [hosts::Host; 3],
+    dragging_panel: Option<PanelId>,
     /// The work area under the top bar, as last drawn.
     area: [f32; 2],
     /// Where the last pressed panel header or toolbar grip was held.
     grab: Point<Pixels>,
     tray_open: bool,
     /// Only the top bar and the photo are shown.
-    photo_only: bool,
+    surround_hidden: bool,
     full_screen: Option<FullScreen>,
     /// Stand-ins until presets exist. The tray fits however many there are.
     presets: Vec<SharedString>,
@@ -114,9 +120,10 @@ impl Workspace {
         let focus_scope = cx.focus_handle();
         window.focus(&focus_scope, cx);
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
-        let viewport = cx.new(|_| Viewport::new(look.clone()));
+        let viewport = cx.new(|_| Viewport::new(look.clone()).with_locked_center());
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
+            viewport.set_fit_insets(fit_insets(), cx);
             viewport.set_clear_surround(true, cx);
             viewport.set_show_status(false, cx);
         });
@@ -131,11 +138,13 @@ impl Workspace {
             focus_scope,
             viewport,
             controls,
+            hosts: [Some(Side::Left), Some(Side::Right), None].map(|side| hosts::Host::new(side, &layout, cx)),
+            dragging_panel: None,
             layout,
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
             tray_open: false,
-            photo_only: false,
+            surround_hidden: false,
             full_screen: None,
             presets: (1..=12).map(|number| format!("Preset {number}").into()).collect(),
             #[cfg(target_os = "macos")]
@@ -167,7 +176,14 @@ impl Workspace {
     /// Change the layout and redraw what shows it.
     fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Layout)) {
         edit(&mut self.layout);
-        for id in PanelId::ALL {
+        self.sync_layout(cx);
+    }
+
+    fn sync_layout(&mut self, cx: &mut Context<Self>) {
+        for host in &mut self.hosts {
+            host.sync(&self.layout, cx);
+        }
+        for id in self.layout.ids() {
             let controls = self.controls.panel(id);
             let pinned = self.layout.panel(id).pinned;
             // The pin and the grip both draw from this.
@@ -187,22 +203,43 @@ impl Workspace {
             "left" => layout.dock(id, Side::Left),
             "right" => layout.dock(id, Side::Right),
             "float" => layout.float(id, area),
-            "reset" => layout.reset(id),
+            "reset" => layout.reset(id, area),
             _ => {}
         });
     }
 
     /// A command from the Panels menu: an action, or the key of a panel to show or hide.
     fn panels_command(&mut self, command: &str, cx: &mut Context<Self>) {
-        self.change(cx, |layout| match command {
-            "pin-all" => layout.pin_all(!layout.all_pinned()),
-            "reset-layout" => *layout = Layout::default(),
+        let mut reveal = None;
+        match command {
+            "new-panel" => {
+                let id = self.layout.add_blank_panel(self.area);
+                self.controls.add_panel(id, &self.look, cx);
+                self.surround_hidden = false;
+            }
+            "pin-all" => self.layout.pin_all(!self.layout.all_pinned()),
+            "reset-layout" => {
+                self.layout = Layout::default();
+                self.controls.retain_built_ins();
+            }
             key => {
-                if let Some(id) = PanelId::ALL.into_iter().find(|id| id.key() == key) {
-                    layout.set_hidden(id, !layout.panel(id).hidden);
+                let selected = self.layout.ids().find(|id| id.key() == key);
+                if let Some(id) = selected {
+                    let hidden = !self.layout.panel(id).hidden;
+                    self.layout.set_hidden(id, hidden);
+                    if !hidden {
+                        self.surround_hidden = false;
+                        reveal = Some(id);
+                    }
                 }
             }
-        });
+        }
+        self.sync_layout(cx);
+        if let Some(id) = reveal {
+            for host in &self.hosts {
+                host.reveal(id, cx);
+            }
+        }
         self.sync_panels_menu(cx);
     }
 
@@ -223,7 +260,7 @@ impl Workspace {
     }
 
     fn toggle_surround(&mut self, _: &ToggleSurround, _: &mut Window, cx: &mut Context<Self>) {
-        self.photo_only = !self.photo_only;
+        self.surround_hidden = !self.surround_hidden;
         cx.notify();
     }
 
@@ -243,10 +280,19 @@ impl Workspace {
                 self.full_screen = Some(FullScreen { entered_window });
             }
         }
+        let insets = if self.full_screen.is_some() {
+            Default::default()
+        } else {
+            fit_insets()
+        };
+        self.viewport.update(cx, |viewport, cx| viewport.set_fit_insets(insets, cx));
         cx.notify();
     }
 
     fn exit_full_screen(&mut self, _: &ExitFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging_panel.is_some() && cx.stop_active_drag(window) {
+            return;
+        }
         if self.full_screen.is_some() {
             self.toggle_full_screen(&ToggleFullScreen, window, cx);
         } else {
@@ -298,30 +344,26 @@ impl Workspace {
             .children(self.controls.top_bar.iter().cloned())
     }
 
-    /// Everything under the top bar, later children over earlier ones.
-    fn work_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let photo = photo_rect(self.area, self.tray_open, self.photo_only);
-        let surface = div().flex_1().min_h_0().relative().child(
-            div()
-                .debug_selector(|| "photo".into())
-                .absolute()
-                .left(px(photo.x))
-                .top(px(photo.y))
-                .w(px(photo.width))
-                .h(px(photo.height))
-                .child(self.viewport.clone()),
-        );
-        if self.photo_only {
+    /// The photo stays on the solid background. Shift+Tab only toggles the controls
+    /// above it. Luma presents popups above the workspace.
+    fn work_area(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(div().debug_selector(|| "photo".into()).absolute().inset_0().child(self.viewport.clone()));
+        if self.surround_hidden {
             return surface;
         }
-        let panels: Vec<_> =
-            self.layout.arrange(self.area).into_iter().map(|(id, rect)| self.panel(id, rect, cx)).collect();
+        let panels = self.panel_layers(window, cx);
         surface
             .children(self.tray_open.then(|| self.tray()))
             .child(self.presets_bar())
+            // Keep the toolbar reachable, but let a panel drop land over it.
+            .when(self.dragging_panel.is_some(), |surface| surface.child(self.toolbar(cx)))
             .children(panels)
-            // Over the panels, so it can't be lost under one.
-            .child(self.toolbar(cx))
+            .when(self.dragging_panel.is_none(), |surface| surface.child(self.toolbar(cx)))
+            .on_drag_move(cx.listener(|_, _: &gpui::DragMoveEvent<hosts::PanelDrag>, _, cx| cx.notify()))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
     }
 }
@@ -349,6 +391,8 @@ impl Render for Workspace {
             let photo = div().debug_selector(|| "photo".into()).size_full().child(self.viewport.clone());
             return root.bg(gpui::black()).child(photo);
         }
-        root.bg(chrome.content_background).child(self.top_bar(&chrome, cx)).child(self.work_area(cx))
+        root.bg(chrome.content_background)
+            .child(self.top_bar(&chrome, cx))
+            .child(self.work_area(window, cx))
     }
 }

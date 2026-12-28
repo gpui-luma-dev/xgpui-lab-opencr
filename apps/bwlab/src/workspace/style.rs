@@ -24,10 +24,9 @@ pub(super) fn look(mode: ThemeMode) -> Arc<Look> {
 
 /// A bordered card that floats on the work surface and takes the pointer from what is under it.
 pub(super) fn card(chrome: &LumaChrome) -> Div {
-    div()
-        .occlude()
-        .rounded(px(RADIUS))
-        .bg(chrome.panel_background)
-        .border_1()
-        .border_color(chrome.border)
+    panel_surface(chrome).occlude()
+}
+
+pub(super) fn panel_surface(chrome: &LumaChrome) -> Div {
+    div().rounded(px(RADIUS)).bg(chrome.panel_background).border_1().border_color(chrome.border)
 }
