@@ -107,7 +107,7 @@ impl Controls {
 
         let toolbar_held = Flag::default();
         let toolbar_grip = move_handle("toolbar-grip", Movable::Toolbar, toolbar::GRIP, toolbar_held.clone(), look, cx);
-        let tools = TOOLS.map(|(id, icon)| icon_button(id, icon, look).spawn(cx)).into();
+        let tools = TOOLS.map(|(id, icon)| icon_button(id, icon, look).enabled(id != "tool-pan").spawn(cx)).into();
 
         let presets_open = Flag::default();
         let chevron = presets_open.clone();

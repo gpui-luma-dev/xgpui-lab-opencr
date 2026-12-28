@@ -133,7 +133,7 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
 }
 
 #[test]
-fn zoom_and_pan_reach_under_the_panels_when_hidden() {
+fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
     window
@@ -170,16 +170,25 @@ fn zoom_and_pan_reach_under_the_panels_when_hidden() {
     zoom(&mut cx, left);
     let enlarged = corners(&mut cx);
     assert!(enlarged[1].x > fitted[1].x, "zoom from the left panel area");
+    assert!((enlarged[0].x + enlarged[1].x - px(1350.0)).abs() < px(0.01));
+    assert!((enlarged[0].y + enlarged[1].y - px(850.0)).abs() < px(0.01));
     let delta = gpui::point(px(-60.0), px(25.0));
     cx.simulate_mouse_down(right, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(right + delta, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(right + delta, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    let panned = corners(&mut cx);
-    assert!((panned[0].x - enlarged[0].x - delta.x).abs() < px(0.01));
+    assert_eq!(corners(&mut cx), enlarged, "dragging cannot pan");
     cx.simulate_keystrokes("shift-tab");
     cx.run_until_parked();
-    assert_eq!(corners(&mut cx), panned);
+    assert_eq!(corners(&mut cx), enlarged);
+    for key in ["f", "escape"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let [a, b] = corners(&mut cx);
+        assert!((a.x + b.x - px(1350.0)).abs() < px(0.01));
+        assert!((a.y + b.y - px(850.0)).abs() < px(0.01));
+        assert!((b.x - a.x - (enlarged[1].x - enlarged[0].x)).abs() < px(0.01));
+    }
 }
 
 #[test]

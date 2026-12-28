@@ -120,7 +120,7 @@ impl Workspace {
         let focus_scope = cx.focus_handle();
         window.focus(&focus_scope, cx);
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
-        let viewport = cx.new(|_| Viewport::new(look.clone()));
+        let viewport = cx.new(|_| Viewport::new(look.clone()).with_locked_center());
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
             viewport.set_fit_insets(fit_insets(), cx);
