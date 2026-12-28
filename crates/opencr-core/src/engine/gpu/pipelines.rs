@@ -437,6 +437,7 @@ impl Develop {
             loaded: None,
             lost,
             clear_surround: false,
+            zone_mask: Default::default(),
         })
     }
 }

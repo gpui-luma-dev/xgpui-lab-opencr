@@ -19,3 +19,9 @@ An async block runs on whichever executor polls it. A long pixel loop inside a f
 Suppose A is running and B then C load before A finishes. The viewport clears the plot, marks A's result for discard and remembers that a count is due. When A finishes, the scheduler reads the current photo C. It holds no queued job for B. For edits to the same photo, intermediate counts can still appear during a drag, followed by a count using the latest settings.
 
 To measure the JPEG path headlessly, run `OPENCR_JPEG=/path/to/photo.jpg cargo test --locked -p opencr-core opens_jpeg -- --nocapture`. The timer starts after decoding with the histogram hidden and ends once the test executor settles after reveal. It excludes native window presentation.
+
+## Zone System mask
+
+Each swatch toggles one of eleven equal bands of displayed luminance. The channel buttons change the graph only. The checkmark hides or restores all selected bands together. Hiding the panel also hides the hatch.
+
+The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/zones.rs). It samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. During zoom the previous layer disappears until the latest matching layer is ready. Neither path counts the red stripes in the histogram.

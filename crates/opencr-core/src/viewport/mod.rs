@@ -29,6 +29,7 @@ use crate::theme::LookExt;
 mod camera;
 mod histogram;
 mod jpeg;
+mod zones;
 mod crop;
 
 pub use camera::Camera;
@@ -58,6 +59,7 @@ enum Photo {
 pub struct Viewport {
     allow_jpeg: bool,
     jpeg: Option<jpeg::Jpeg>,
+    zone_mask: zones::ZoneMask,
     look: Arc<Look>,
     develop: Option<Develop>,
     presenter: Presenter,
@@ -117,6 +119,7 @@ impl Viewport {
             look,
             allow_jpeg: false,
             jpeg: None,
+            zone_mask: Default::default(),
             develop: None,
             presenter: Presenter::default(),
             surface: Arc::default(),
@@ -585,6 +588,12 @@ impl Viewport {
     }
 
     fn render_frame(&mut self, cx: &mut Context<Self>) {
+        let zones = if self.show_original {
+            Default::default()
+        } else {
+            self.zone_mask.selected
+        };
+        self.refresh_zone_mask(zones, cx);
         let adjust = self.drawn_adjustments();
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
             return;
@@ -592,6 +601,7 @@ impl Viewport {
         // The comparison shows the file as it opened, with no mask over it.
         let overlay = self.overlay.filter(|_| !self.show_original);
         let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
+        develop.set_zone_mask(zones);
         develop.set_clear_surround(self.clear_surround);
         match self.presenter.render(develop, &view) {
             Ok(Some(surface)) => {
@@ -745,6 +755,12 @@ impl Render for Viewport {
                                 false,
                             ) {
                                 log::error!("painting JPEG: {error:#}");
+                            }
+                            if let Some(mask) = &viewport.zone_mask.image
+                                && let Err(error) =
+                                    window.paint_image(bounds, bounds, Default::default(), mask.clone(), 0, false)
+                            {
+                                log::error!("painting zone mask: {error:#}");
                             }
                             return;
                         }

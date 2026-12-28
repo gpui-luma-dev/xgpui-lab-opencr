@@ -12,6 +12,43 @@ pub struct Histogram {
 
 const SAMPLE_LIMIT: usize = 256 * 1024;
 
+/// A bit per displayed tone, from black (0) through white (10).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zones(u16);
+
+impl Zones {
+    pub const COUNT: usize = 11;
+
+    pub fn toggle(&mut self, zone: usize) {
+        assert!(zone < Self::COUNT);
+        self.0 ^= 1 << zone;
+    }
+
+    pub fn contains(self, zone: usize) -> bool {
+        self.0 & (1 << zone) != 0
+    }
+
+    pub(crate) fn bits(self) -> u16 {
+        self.0
+    }
+}
+
+/// Weight in linear light, then encode for the same display axis as the GPU histogram.
+pub(crate) fn luma_bin(r: usize, g: usize, b: usize) -> usize {
+    static LINEAR: std::sync::LazyLock<[f32; BINS]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+
+    bin_of(0.2126 * LINEAR[r] + 0.7152 * LINEAR[g] + 0.0722 * LINEAR[b])
+}
+
 impl Histogram {
     /// One sample per equal portion of the raster, or every pixel for small photos.
     /// Jitter within each portion so repeating textures do not alias with a fixed stride.
@@ -19,14 +56,6 @@ impl Histogram {
         let pixels = bytes.len() / 4;
         let samples = pixels.min(SAMPLE_LIMIT);
         let mut channels = [[0; BINS]; CHANNELS];
-        let linear: [f32; BINS] = std::array::from_fn(|i| {
-            let c = i as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        });
         let mut seed = 1_u32;
         let mut start = 0;
         for i in 1..=samples {
@@ -38,12 +67,10 @@ impl Histogram {
             let b = bytes[index] as usize;
             let g = bytes[index + 1] as usize;
             let r = bytes[index + 2] as usize;
-            // Match the RAW shader: weight in linear light, then encode for the display axis.
-            let y = 0.2126 * linear[r] + 0.7152 * linear[g] + 0.0722 * linear[b];
             channels[0][r] += 1;
             channels[1][g] += 1;
             channels[2][b] += 1;
-            channels[3][bin_of(y)] += 1;
+            channels[3][luma_bin(r, g, b)] += 1;
         }
         Self { channels }
     }

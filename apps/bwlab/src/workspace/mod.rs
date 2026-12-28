@@ -186,13 +186,20 @@ impl Workspace {
     }
 
     fn sync_histogram(&self, cx: &mut Context<Self>) {
-        let visible = !self.surround_hidden
-            && self.full_screen.is_none()
-            && [PanelId::Histogram, PanelId::ZoneSystem].into_iter().any(|id| {
-                let panel = self.layout.panel(id);
-                !panel.hidden && !panel.collapsed
-            });
-        self.viewport.update(cx, |view, cx| view.set_histogram_visible(visible, cx));
+        let visible = |id| {
+            let panel = self.layout.panel(id);
+            !self.surround_hidden && self.full_screen.is_none() && !panel.hidden && !panel.collapsed
+        };
+        let zones = visible(PanelId::ZoneSystem);
+        let mask = if zones && self.zones.enabled {
+            self.zones.selected
+        } else {
+            Default::default()
+        };
+        self.viewport.update(cx, |view, cx| {
+            view.set_histogram_visible(zones || visible(PanelId::Histogram), cx);
+            view.set_zone_mask(mask, cx);
+        });
     }
 
     fn sync_layout(&mut self, cx: &mut Context<Self>) {

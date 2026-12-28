@@ -65,3 +65,28 @@ fn histogram_counts_the_pixels_the_display_pass_draws() {
         assert!(worst < 16384 / 50, "channel {channel}: cumulative counts differ by {worst} of 16384");
     }
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn zone_hatching_only_marks_matching_display_pixels_and_leaves_counts_unchanged() {
+    use crate::engine::histogram::Zones;
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, color| NEUTRAL[color as usize] * 0.3)).unwrap();
+    let adjust = Adjustments::as_shot(develop.as_shot_white());
+    let view = View { viewport: [128, 128], center: [64.0, 64.0], zoom: 1.0, adjust, overlay: None };
+    let counts = histogram(&develop, adjust);
+    let zone = peak_bin(&counts, 3) * Zones::COUNT / BINS;
+    let original = draw(&develop, &view);
+    let mut selection = Zones::default();
+    selection.toggle((zone + 1) % Zones::COUNT);
+    develop.set_zone_mask(selection);
+    assert_eq!(draw(&develop, &view), original);
+    selection.toggle(zone);
+    develop.set_zone_mask(selection);
+    let marked = draw(&develop, &view);
+    assert!(marked[0][0] > original[0][0] && marked[0][1] < original[0][1]);
+    assert_eq!(marked[4], original[4]);
+    assert_eq!(counts, histogram(&develop, adjust));
+    develop.set_zone_mask(Zones::default());
+    assert_eq!(draw(&develop, &view), original);
+}

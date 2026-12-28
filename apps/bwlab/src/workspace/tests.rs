@@ -596,12 +596,15 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
     use super::zones::Channel;
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    let state =
-        |cx: &mut VisualTestContext| window.update(cx, |this, _, _| (this.zones.channel, this.zones.zone)).unwrap();
+    let state = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, _| (this.zones.channel, this.zones.selected, this.zones.enabled))
+            .unwrap()
+    };
     let photo = cx.debug_bounds("photo").unwrap();
     click(&mut cx, "panels");
     click(&mut cx, "menu-row-zone-system");
-    assert_eq!(state(&mut cx), (Channel::Luma, None));
+    assert_eq!(state(&mut cx), (Channel::Luma, Default::default(), true));
     window
         .update(&mut cx, |this, _, cx| {
             this.panel_command(PanelId::ZoneSystem, "left", cx);
@@ -621,7 +624,11 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
     let last = cx.debug_bounds("zone-10").unwrap();
     assert!(first.left() >= plot.left() && last.right() <= plot.right(), "{first:?} {last:?} {plot:?}");
     assert!(plot.size.height > px(110.0), "{plot:?}");
-    click(&mut cx, "zone-5");
+    let mut picks = opencr_core::engine::histogram::Zones::default();
+    for (id, zone) in [("zone-4", 4), ("zone-6", 6)] {
+        click(&mut cx, id);
+        picks.toggle(zone);
+    }
     for (id, channel) in [
         ("zone-RGB", Channel::Rgb),
         ("zone-R", Channel::Red),
@@ -630,10 +637,14 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
         ("zone-L", Channel::Luma),
     ] {
         click(&mut cx, id);
-        assert_eq!(state(&mut cx), (channel, Some(5)));
+        assert_eq!(state(&mut cx), (channel, picks, true));
     }
     click(&mut cx, "zone-all");
-    assert_eq!(state(&mut cx), (Channel::Luma, None));
+    assert_eq!(state(&mut cx), (Channel::Luma, picks, false));
+    click(&mut cx, "zone-all");
+    click(&mut cx, "zone-4");
+    picks.toggle(4);
+    assert_eq!(state(&mut cx), (Channel::Luma, picks, true));
     click(&mut cx, "panels");
     click(&mut cx, "menu-row-histogram");
     assert!(cx.debug_bounds("histogram-plot").is_some());

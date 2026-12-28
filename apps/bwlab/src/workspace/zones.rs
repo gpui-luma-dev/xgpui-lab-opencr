@@ -4,7 +4,7 @@ use std::sync::Arc;
 use gpui::{
     Bounds, Context, Entity, Hsla, IntoElement, Pixels, Window, canvas, div, fill, hsla, point, prelude::*, px, size,
 };
-use opencr_core::engine::histogram::{BINS, Histogram};
+use opencr_core::engine::histogram::{BINS, Histogram, Zones};
 use opencr_core::histogram_view::paint_channel;
 use opencr_core::theme::LookExt;
 use xgpui_luma::controls::{button::Button, button_family::ButtonFamilyRole};
@@ -13,7 +13,7 @@ use xgpui_luma_look_radix::{self as radix, Look, ScaleFamily};
 
 use super::{Workspace, controls::Flag};
 
-const ZONES: usize = 11;
+const ZONES: usize = Zones::COUNT;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Channel {
@@ -50,7 +50,7 @@ impl Channel {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
-    All,
+    Mask,
     Zone(usize),
     Channel(Channel),
 }
@@ -62,15 +62,17 @@ struct Control {
 }
 
 pub(super) struct ZoneSystem {
-    pub(super) zone: Option<usize>,
+    pub(super) selected: Zones,
+    pub(super) enabled: bool,
     pub(super) channel: Channel,
     controls: Vec<Control>,
 }
 
 impl ZoneSystem {
     pub fn new(look: &Arc<Look>, cx: &mut Context<Workspace>) -> Self {
-        let mut panel = Self { zone: None, channel: Channel::Luma, controls: Vec::new() };
-        for choice in std::iter::once(Choice::All)
+        let mut panel =
+            Self { selected: Zones::default(), enabled: true, channel: Channel::Luma, controls: Vec::new() };
+        for choice in std::iter::once(Choice::Mask)
             .chain((0..ZONES).map(Choice::Zone))
             .chain(Channel::ALL.into_iter().map(Choice::Channel))
         {
@@ -79,11 +81,12 @@ impl ZoneSystem {
                 .on_activate(cx, move |workspace: &mut Workspace, cx| {
                     let panel = &mut workspace.zones;
                     match choice {
-                        Choice::All => panel.zone = None,
-                        Choice::Zone(i) => panel.zone = (panel.zone != Some(i)).then_some(i),
+                        Choice::Mask => panel.enabled = !panel.enabled,
+                        Choice::Zone(i) => panel.selected.toggle(i),
                         Choice::Channel(i) => panel.channel = i,
                     }
                     panel.sync(cx);
+                    workspace.sync_histogram(cx);
                     cx.notify();
                 })
                 .spawn(cx);
@@ -96,8 +99,8 @@ impl ZoneSystem {
     fn sync(&self, cx: &mut Context<Workspace>) {
         for control in &self.controls {
             let selected = match control.choice {
-                Choice::All => self.zone.is_none(),
-                Choice::Zone(i) => self.zone == Some(i),
+                Choice::Mask => self.enabled,
+                Choice::Zone(i) => self.selected.contains(i),
                 Choice::Channel(i) => self.channel == i,
             };
             control.active.set(selected, &control.button, cx);
@@ -106,9 +109,7 @@ impl ZoneSystem {
 
     pub fn view(&self, look: &Look, counts: Option<Arc<Histogram>>) -> impl IntoElement {
         let chrome = look.chrome();
-        let accent = look.resolve_step(ScaleFamily::Color, 9).hsla();
         let channel = self.channel;
-        let zone = self.zone;
         let row = |channels| {
             self.controls
                 .iter()
@@ -132,8 +133,7 @@ impl ZoneSystem {
                         canvas(
                             |_, _, _| (),
                             move |bounds, _, window, _| {
-                                let plot =
-                                    Plot { channel, zone, counts: counts.as_deref(), ink: chrome.body_text, accent };
+                                let plot = Plot { channel, counts: counts.as_deref(), ink: chrome.body_text };
                                 plot.paint(bounds, window);
                             },
                         )
@@ -146,7 +146,7 @@ impl ZoneSystem {
 
 fn button(choice: Choice, active: Flag, look: &Arc<Look>) -> radix::Button {
     let (id, label, side) = match choice {
-        Choice::All => ("zone-all".to_string(), "✓", 17.0),
+        Choice::Mask => ("zone-all".to_string(), "✓", 17.0),
         Choice::Zone(i) => (format!("zone-{i}"), "", 17.0),
         Choice::Channel(i) => (format!("zone-{}", i.label()), i.label(), 31.0),
     };
@@ -159,10 +159,16 @@ fn button(choice: Choice, active: Flag, look: &Arc<Look>) -> radix::Button {
         .face_height(side)
         .content(move |model, _| {
             let selected = checked.get();
-            let text = if choice == Choice::All && !selected { "" } else { label };
+            let text = match choice {
+                Choice::Mask if !selected => String::new(),
+                Choice::Zone(i) if selected => i.to_string(),
+                _ => label.to_owned(),
+            };
             div()
-                .text_size(px(if label == "RGB" { 10.0 } else { 15.0 }))
-                .text_color(if selected && matches!(choice, Choice::Channel(_)) {
+                .text_size(px(if label == "RGB" || label.is_empty() { 10.0 } else { 15.0 }))
+                .text_color(if matches!(choice, Choice::Zone(_)) {
+                    gpui::rgb(0xff1616).into()
+                } else if selected && matches!(choice, Choice::Channel(_)) {
                     gpui::white()
                 } else {
                     model.foreground()
@@ -183,10 +189,10 @@ fn button(choice: Choice, active: Flag, look: &Arc<Look>) -> radix::Button {
                 .border_1()
                 .border_color(chrome.body_text.opacity(0.22));
             match choice {
-                Choice::All => root,
+                Choice::Mask => root,
                 Choice::Zone(i) => root
                     .bg(hsla(0.0, 0.0, i as f32 / (ZONES - 1) as f32, 1.0))
-                    .when(selected, |root| root.border_2().border_color(accent)),
+                    .when(selected, |root| root.border_2().border_color(gpui::rgb(0xff1616))),
                 Choice::Channel(_) => {
                     root.rounded_full().border_2().when(selected, |root| root.bg(accent).border_color(accent))
                 }
@@ -196,15 +202,13 @@ fn button(choice: Choice, active: Flag, look: &Arc<Look>) -> radix::Button {
 
 struct Plot<'a> {
     channel: Channel,
-    zone: Option<usize>,
     counts: Option<&'a Histogram>,
     ink: Hsla,
-    accent: Hsla,
 }
 
 impl Plot<'_> {
     fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
-        let Self { channel, zone, counts, ink, accent } = self;
+        let Self { channel, counts, ink } = self;
         let line = ink.opacity(0.07);
         let width = bounds.size.width / ZONES as f32;
         for i in 1..ZONES {
@@ -217,10 +221,6 @@ impl Plot<'_> {
         }
         if let Some(counts) = counts {
             paint_counts(counts, channel, bounds, ink, window);
-        }
-        if let Some(i) = zone {
-            let start = point(bounds.left() + width * i as f32, bounds.top());
-            window.paint_quad(fill(Bounds::new(start, size(width, bounds.size.height)), accent.opacity(0.36)));
         }
     }
 }

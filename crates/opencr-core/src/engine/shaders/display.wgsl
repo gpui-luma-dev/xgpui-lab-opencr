@@ -39,6 +39,15 @@ fn fragment(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (any(p < vec2<f32>(-0.5)) || any(p > view.image + 0.5)) { return view.background; }
     let footprint = 1.0 / view.zoom;
     let color = vignette(shade(p, footprint), q);
+    // Only classify stripe pixels. Use the histogram's encoded display-luma bin.
+    let zones = u32(view.display_luma.w);
+    if (zones != 0u && (u32(frag.x) + u32(frag.y)) % 12u < 2u) {
+        let bin = u32(round(srgb_encode(dot(color, view.display_luma.xyz)) * 255.0));
+        let zone = bin * 11u / 256u;
+        if ((zones & (1u << zone)) != 0u) {
+            return vec4<f32>(mix(color, vec3<f32>(1.0, 0.0, 0.0), 0.82), 1.0);
+        }
+    }
     if (view.target_info.y < 0.0) { return vec4<f32>(color, 1.0); }
     return vec4<f32>(mix(color, OUTLINE, outline(q, p, footprint)), 1.0);
 }
