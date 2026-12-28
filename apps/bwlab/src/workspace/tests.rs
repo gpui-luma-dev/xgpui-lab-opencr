@@ -847,6 +847,29 @@ fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
     assert!(cx.debug_bounds("basic-brightness").is_none());
     click(&mut cx, "basic-toggle");
     assert_eq!(state(&mut cx), edited);
+    let panel = cx.debug_bounds("panel-adjustments").unwrap();
+    for id in ["contrast", "soft-contrast", "hard-contrast", "amplify-whites", "amplify-blacks"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(panel.contains(&bounds.bottom_right()), "{id} {bounds:?}");
+        let target = bounds.center() - gpui::point(bounds.size.width * 0.25, px(0.));
+        cx.simulate_click(target, Modifiers::default());
+        cx.run_until_parked();
+    }
+    let contrast = state(&mut cx).basic().contrast;
+    assert!(
+        contrast.amount < 0
+            && contrast.soft < 0
+            && contrast.hard < 0
+            && contrast.amplify_whites < 0
+            && contrast.amplify_blacks < 0,
+        "{contrast:?}"
+    );
+    click(&mut cx, "contrast-toggle");
+    assert!(cx.debug_bounds("hard-contrast").is_none());
+    assert!(cx.debug_bounds("basic-brightness").is_some());
+    click(&mut cx, "contrast-toggle");
     click(&mut cx, "basic-reset");
+    assert_eq!(state(&mut cx).basic().contrast, contrast);
+    click(&mut cx, "contrast-reset");
     assert_eq!(state(&mut cx), original);
 }

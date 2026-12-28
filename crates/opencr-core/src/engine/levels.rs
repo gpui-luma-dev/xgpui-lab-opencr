@@ -15,6 +15,45 @@ pub struct BasicAdjustments {
     pub midtones: i8,
     pub shadows: i8,
     pub blacks: i8,
+    pub contrast: ContrastAdjustments,
+}
+
+/// Global and regional contrast in signed percentages, applied after brightness.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContrastAdjustments {
+    pub amount: i8,
+    pub soft: i8,
+    pub hard: i8,
+    pub amplify_whites: i8,
+    pub amplify_blacks: i8,
+}
+
+fn percent(v: i8) -> f32 {
+    f32::from(v.clamp(-100, 100)) / 100.
+}
+
+impl ContrastAdjustments {
+    fn apply(self, mut tone: f32) -> f32 {
+        // Each S-curve fixes black, middle gray and white. Increasing the
+        // denominator's curvature concentrates the change around middle gray.
+        // Compose individually monotone curves so stacked settings stay ordered.
+        for (amount, gain, curvature) in [(self.amount, 0.28, 2.), (self.soft, 0.15, 0.), (self.hard, 0.44, 12.)] {
+            if amount != 0 {
+                let d = 2. * tone - 1.;
+                tone += percent(amount) * gain * d * (1. - d * d) / (1. + curvature * d * d);
+            }
+        }
+
+        // Stretch contrast around the center of each half. The squared envelope
+        // returns both the offset and its slope to zero at the join.
+        let (amount, t) = if tone < 0.5 {
+            (self.amplify_blacks, 2. * tone)
+        } else {
+            (self.amplify_whites, 2. * tone - 1.)
+        };
+        let envelope = t * (1. - t);
+        tone + 3. * percent(amount) * envelope * envelope * (2. * t - 1.)
+    }
 }
 
 impl BasicAdjustments {
@@ -26,11 +65,10 @@ impl BasicAdjustments {
         let i = (x as usize).min(3);
         let t = x - i as f32;
         let weight = t * t * (3. - 2. * t);
-        let percent = |v: i8| f32::from(v.clamp(-100, 100)) / 100.;
         let offset = percent(offsets[i]) * (1. - weight) + percent(offsets[i + 1]) * weight;
         let y = (x * 0.25 + 0.08 * offset).clamp(0., 1.);
         // Global brightness rolls off toward black and white, preserving both endpoints.
-        y + 0.8 * percent(self.brightness) * y * (1. - y)
+        self.contrast.apply(y + 0.8 * percent(self.brightness) * y * (1. - y))
     }
 }
 
@@ -177,6 +215,44 @@ impl Levels {
 mod tests {
     use super::*;
     #[test]
+    fn contrast_extremes_keep_the_curve_ordered_and_pivot_fixed() {
+        for bits in 0..32 {
+            let sign = |mask| if bits & mask == 0 { -100 } else { 100 };
+            let contrast = ContrastAdjustments {
+                amount: sign(1),
+                soft: sign(2),
+                hard: sign(4),
+                amplify_whites: sign(8),
+                amplify_blacks: sign(16),
+            };
+            assert_eq!([0., 0.5, 1.].map(|x| contrast.apply(x)), [0., 0.5, 1.]);
+            let mut previous = 0.;
+            for i in 1..=4096 {
+                let y = contrast.apply(i as f32 / 4096.);
+                assert!(y >= previous, "{contrast:?} at {i}");
+                previous = y;
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_width_and_regional_separation_are_distinct() {
+        let soft = ContrastAdjustments { soft: 100, ..Default::default() };
+        let hard = ContrastAdjustments { hard: 100, ..Default::default() };
+        let global = ContrastAdjustments { amount: 100, ..Default::default() };
+        assert!(hard.apply(0.55) > global.apply(0.55) && global.apply(0.55) > soft.apply(0.55));
+        assert!(soft.apply(0.9) > hard.apply(0.9));
+        let whites = ContrastAdjustments { amplify_whites: 100, ..Default::default() };
+        let blacks = ContrastAdjustments { amplify_blacks: 100, ..Default::default() };
+        assert_eq!(whites.apply(0.125), 0.125);
+        assert_eq!(blacks.apply(0.875), 0.875);
+        assert!(whites.apply(0.625) < 0.625 && whites.apply(0.875) > 0.875);
+        assert!(blacks.apply(0.125) < 0.125 && blacks.apply(0.375) > 0.375);
+        let levels = Levels::default().with_basic(BasicAdjustments { contrast: global, ..Default::default() });
+        assert!(levels.table()[64] < 64 && levels.table()[192] > 192);
+    }
+
+    #[test]
     fn basic_extremes_preserve_order_and_histogram_counts() {
         for bits in 0..64 {
             let sign = |mask| if bits & mask == 0 { -100 } else { 100 };
@@ -187,6 +263,7 @@ mod tests {
                 shadows: sign(8),
                 whites: sign(16),
                 blacks: sign(32),
+                ..Default::default()
             };
             let levels = Levels::default().with_basic(basic);
             let lut = levels.float_table();
