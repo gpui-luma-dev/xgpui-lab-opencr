@@ -24,11 +24,15 @@ use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
 
 use self::controls::Controls;
-use crate::layout::{Layout, PanelId, Side, photo_rect};
+use crate::layout::{FIT_BOTTOM, LEFT_COLUMN, Layout, PanelId, RIGHT_COLUMN, Side};
 
 const TOP_BAR: f32 = 48.0;
 const WINDOW_SIZE: [f32; 2] = [1400.0, 900.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
+
+fn fit_insets() -> gpui::Edges<Pixels> {
+    gpui::Edges { left: px(LEFT_COLUMN), right: px(RIGHT_COLUMN), top: px(0.0), bottom: px(FIT_BOTTOM) }
+}
 
 actions!(
     bwlab,
@@ -117,6 +121,7 @@ impl Workspace {
         let viewport = cx.new(|_| Viewport::new(look.clone()));
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
+            viewport.set_fit_insets(fit_insets(), cx);
             viewport.set_clear_surround(true, cx);
             viewport.set_show_status(false, cx);
         });
@@ -243,6 +248,12 @@ impl Workspace {
                 self.full_screen = Some(FullScreen { entered_window });
             }
         }
+        let insets = if self.full_screen.is_some() {
+            Default::default()
+        } else {
+            fit_insets()
+        };
+        self.viewport.update(cx, |viewport, cx| viewport.set_fit_insets(insets, cx));
         cx.notify();
     }
 
@@ -301,17 +312,11 @@ impl Workspace {
     /// The photo stays on the solid background. Shift+Tab only toggles the controls
     /// above it. Luma presents popups above the workspace.
     fn work_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let photo = photo_rect(self.area);
-        let surface = div().flex_1().min_h_0().relative().child(
-            div()
-                .debug_selector(|| "photo".into())
-                .absolute()
-                .left(px(photo.x))
-                .top(px(photo.y))
-                .w(px(photo.width))
-                .h(px(photo.height))
-                .child(self.viewport.clone()),
-        );
+        let surface = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(div().debug_selector(|| "photo".into()).absolute().inset_0().child(self.viewport.clone()));
         if self.surround_hidden {
             return surface;
         }

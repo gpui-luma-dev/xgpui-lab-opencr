@@ -4,7 +4,7 @@ use opencr_core::theme::LookExt;
 
 use super::controls::TOOL_COUNT;
 use super::{Workspace, style};
-use crate::layout::{EDGE, PRESETS_BAR, TRAY, photo_rect, toolbar_home};
+use crate::layout::{EDGE, PRESETS_BAR, TRAY, fit_rect, toolbar_home};
 
 pub(super) const GRIP: f32 = 16.0;
 /// The side of a `ButtonSize::One` icon button.
@@ -17,7 +17,7 @@ pub(super) const SIZE: [f32; 2] =
 
 impl Workspace {
     pub(super) fn toolbar_position(&self, cx: &App) -> [f32; 2] {
-        let photo = photo_rect(self.area);
+        let photo = fit_rect(self.area);
         let mut home = toolbar_home(photo, self.viewport.read(cx).shown_size(), SIZE[0]);
         if self.tray_open {
             let tray_top = self.area[1] - PRESETS_BAR - TRAY;

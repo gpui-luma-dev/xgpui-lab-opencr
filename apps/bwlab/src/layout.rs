@@ -129,13 +129,16 @@ pub struct Rect {
     pub height: f32,
 }
 
-/// Keep the initial framing independent of which workspace controls are visible.
-pub fn photo_rect([width, height]: [f32; 2]) -> Rect {
+/// Room to leave below a fitted photo for the toolbar and presets.
+pub const FIT_BOTTOM: f32 = PRESETS_BAR + TOOLBAR_ROW + EDGE / 2.0;
+
+/// Initial framing only. The image layer covers the entire work area.
+pub fn fit_rect([width, height]: [f32; 2]) -> Rect {
     Rect {
         x: LEFT_COLUMN,
         y: 0.0,
         width: (width - LEFT_COLUMN - RIGHT_COLUMN).max(0.0),
-        height: (height - PRESETS_BAR - TOOLBAR_ROW - EDGE / 2.0).max(0.0),
+        height: (height - FIT_BOTTOM).max(0.0),
     }
 }
 

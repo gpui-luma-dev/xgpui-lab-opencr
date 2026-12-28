@@ -42,8 +42,7 @@ fn the_panel_buttons_and_arrow_keys_change_the_layout() {
     let layout = |cx: &mut VisualTestContext| window.update(cx, |this, _, _| this.layout.clone()).unwrap();
 
     let photo = cx.debug_bounds("photo").unwrap();
-    let docked = cx.debug_bounds("panel-inspector").unwrap();
-    assert!(photo.right() <= docked.left(), "the photo keeps out of the panels' column");
+    assert_eq!(photo, Bounds::new(gpui::point(px(0.0), px(TOP_BAR)), size(px(1400.0), px(900.0 - TOP_BAR))));
 
     // Closing or docking panels leaves it where it is.
     click(&mut cx, "inspector-close");
@@ -96,7 +95,7 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
     cx.run_until_parked();
     let photo = cx.debug_bounds("photo").unwrap();
     let toolbar = cx.debug_bounds("toolbar").unwrap();
-    let bottom = photo.center().y + photo.size.width / 6.0;
+    let bottom = photo.center().y - px(FIT_BOTTOM / 2.0) + (photo.size.width - px(LEFT_COLUMN + RIGHT_COLUMN)) / 6.0;
     assert!((toolbar.top() - bottom - px(EDGE / 2.0)).abs() < px(1.0), "{toolbar:?} {bottom:?}");
 
     // The grip and buttons sit the same distance inside every edge.
@@ -131,6 +130,56 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("toolbar").unwrap(), nudged, "pinned, it stays put");
+}
+
+#[test]
+fn zoom_and_pan_reach_under_the_panels_when_hidden() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |viewport, _| viewport.pretend_image([3000, 1000]));
+        })
+        .unwrap();
+    cx.simulate_resize(size(px(1350.0), px(850.0)));
+    cx.run_until_parked();
+    let corners = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                [[0.0, 0.0], [1.0, 1.0]].map(|point| this.viewport.read(cx).window_point(point).unwrap())
+            })
+            .unwrap()
+    };
+    let zoom = |cx: &mut VisualTestContext, position| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(200.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let left = cx.debug_bounds("panel-masks").unwrap().center();
+    let right = cx.debug_bounds("panel-inspector").unwrap().center();
+    let fitted = corners(&mut cx);
+    assert!((fitted[0].x - px(LEFT_COLUMN)).abs() < px(0.01));
+    assert!((fitted[1].x - px(1350.0 - RIGHT_COLUMN)).abs() < px(0.01));
+    zoom(&mut cx, left);
+    assert_eq!(corners(&mut cx), fitted, "panels block scroll");
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    zoom(&mut cx, left);
+    let enlarged = corners(&mut cx);
+    assert!(enlarged[1].x > fitted[1].x, "zoom from the left panel area");
+    let delta = gpui::point(px(-60.0), px(25.0));
+    cx.simulate_mouse_down(right, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(right + delta, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(right + delta, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let panned = corners(&mut cx);
+    assert!((panned[0].x - enlarged[0].x - delta.x).abs() < px(0.01));
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(corners(&mut cx), panned);
 }
 
 #[test]

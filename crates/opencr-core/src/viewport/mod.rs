@@ -65,6 +65,8 @@ pub struct Viewport {
     show_status: bool,
     /// Show the window around the photo, not the engine's dark surround.
     clear_surround: bool,
+    /// Logical margins used only when fitting, never for painting or hit testing.
+    fit_insets: gpui::Edges<Pixels>,
     camera: Camera,
     /// Whether the camera still shows the whole image, so a resize refits it.
     fitted: bool,
@@ -116,6 +118,7 @@ impl Viewport {
             file_name: None,
             show_status: true,
             clear_surround: false,
+            fit_insets: Default::default(),
             camera: Camera { center: [0.0; 2], zoom: 1.0 },
             fitted: true,
             image: None,
@@ -357,12 +360,38 @@ impl Viewport {
         adjust
     }
 
+    /// Fit inside the unobstructed part of a canvas while allowing pan and zoom across all of it.
+    pub fn set_fit_insets(&mut self, insets: gpui::Edges<Pixels>, cx: &mut Context<Self>) {
+        self.fit_insets = insets;
+        if self.fitted
+            && let Some(image) = self.image
+        {
+            self.camera = self.fit(image);
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
     /// The camera that shows all of `image`.
     fn fit(&self, image: [u32; 2]) -> Camera {
-        let mut camera = Camera::fit(self.extent, image);
+        let axis = |extent: u32, start: Pixels, end: Pixels| {
+            let start = (start.as_f32() * self.scale).round();
+            let end = (end.as_f32() * self.scale).round();
+            let room = extent as f32 - start - end;
+            if room > 0.0 {
+                (room as u32, (start - end) / 2.0)
+            } else {
+                (extent, 0.0)
+            }
+        };
+        let margins = self.fit_insets;
+        let (width, dx) = axis(self.extent[0], margins.left, margins.right);
+        let (height, dy) = axis(self.extent[1], margins.top, margins.bottom);
+        let mut camera = Camera::fit([width, height], image);
         if self.cropping.is_some() {
             camera.zoom *= CROP_FIT;
         }
+        camera.pan([dx, dy]);
         camera
     }
 
