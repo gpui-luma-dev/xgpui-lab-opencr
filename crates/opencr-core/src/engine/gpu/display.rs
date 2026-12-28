@@ -401,10 +401,18 @@ impl Develop {
 
     /// Encode the display pass into `target`, which must be `Rgba16Float` and render-attachable.
     pub fn encode(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
+        self.encode_frame(target, view, self.zone_mask.bits())
+    }
+
+    pub(crate) fn encode_without_zones(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
+        self.encode_frame(target, view, 0)
+    }
+
+    fn encode_frame(&self, target: &wgpu::Texture, view: &View, zones: u16) -> Result<wgpu::CommandBuffer> {
         ensure!(!self.lost.load(Ordering::Acquire), "the GPU device was lost; restart opencr");
         let loaded = self.loaded.as_ref().context("no image loaded")?;
         let mut params = Self::view_params(loaded, view)?;
-        params.display_luma[3] = f32::from(self.zone_mask.bits());
+        params.display_luma[3] = f32::from(zones);
         if self.clear_surround {
             params.background = [0.0; 4];
         }

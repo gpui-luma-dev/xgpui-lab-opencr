@@ -43,6 +43,11 @@ pub struct Capture {
 /// Draw `view` and read it back. The surface is linear Display P3; the capture is sRGB, so colors
 /// outside sRGB are clipped (the clip is per channel, a plain clamp).
 pub fn render(develop: &Develop, view: &View) -> Result<Capture> {
+    start(develop, view)?()
+}
+
+/// Submit now and hand the blocking GPU wait and color conversion to a worker.
+pub(crate) fn start(develop: &Develop, view: &View) -> Result<impl FnOnce() -> Result<Capture> + Send + 'static> {
     let [width, height] = view.viewport;
     anyhow::ensure!(width > 0 && height > 0, "the capture size must not be zero");
     let device = develop.device();
@@ -56,7 +61,7 @@ pub fn render(develop: &Develop, view: &View) -> Result<Capture> {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let command = develop.encode(&texture, view)?;
+    let command = develop.encode_without_zones(&texture, view)?;
     let row = (width * 8).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("opencr capture readback"),
@@ -74,31 +79,34 @@ pub fn render(develop: &Develop, view: &View) -> Result<Capture> {
         texture.size(),
     );
     let submission = develop.queue().submit([command, encoder.finish()]);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result);
-    });
-    device
-        .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(60)) })
-        .context("waiting for the capture")?;
-    receiver.recv().context("the capture readback was dropped")?.context("mapping the capture")?;
-    let data = buffer.slice(..).get_mapped_range()?.to_vec();
+    let device = device.clone();
+    Ok(move || {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        device
+            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(60)) })
+            .context("waiting for the capture")?;
+        receiver.recv().context("the capture readback was dropped")?.context("mapping the capture")?;
+        let data = buffer.slice(..).get_mapped_range()?.to_vec();
 
-    let to_srgb = RgbDefinition::linear_space(RgbSpace::DisplayP3)
-        .linear_to_linear_matrix(&RgbDefinition::linear_space(RgbSpace::Srgb));
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let offset = (y * row + x * 8) as usize;
-            let p3: [f64; 3] = std::array::from_fn(|i| {
-                f64::from(half(u16::from_le_bytes([data[offset + i * 2], data[offset + i * 2 + 1]])))
-            });
-            let srgb = color::mul_vec(to_srgb, p3);
-            rgba.extend(srgb.map(|c| (srgb_encode(c as f32) * 255.0).round() as u8));
-            rgba.push(255);
+        let to_srgb = RgbDefinition::linear_space(RgbSpace::DisplayP3)
+            .linear_to_linear_matrix(&RgbDefinition::linear_space(RgbSpace::Srgb));
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let offset = (y * row + x * 8) as usize;
+                let p3: [f64; 3] = std::array::from_fn(|i| {
+                    f64::from(half(u16::from_le_bytes([data[offset + i * 2], data[offset + i * 2 + 1]])))
+                });
+                let srgb = color::mul_vec(to_srgb, p3);
+                rgba.extend(srgb.map(|c| (srgb_encode(c as f32) * 255.0).round() as u8));
+                rgba.push(255);
+            }
         }
-    }
-    Ok(Capture { width, height, rgba })
+        Ok(Capture { width, height, rgba })
+    })
 }
 
 #[cfg(test)]

@@ -25,3 +25,10 @@ To measure the JPEG path headlessly, run `OPENCR_JPEG=/path/to/photo.jpg cargo t
 Each swatch toggles one of eleven equal bands of displayed luminance. The channel buttons change the graph only. The checkmark hides or restores all selected bands together. Hiding the panel also hides the hatch.
 
 The histogram loses pixel locations when it counts bins. To locate matching pixels, the DNG display shader checks luminance along diagonal lines after grading. JPEGs use a separate transparent layer built by [one background worker](../crates/opencr-core/src/viewport/zones.rs). It samples only stripe positions in the visible viewport, with the longer side capped at 1920 pixels. During zoom the previous layer disappears until the latest matching layer is ready. Neither path counts the red stripes in the histogram.
+
+## BW Lab originals
+
+BW Lab starts each new file in neutral black and white. The main image, histogram and zone mask follow that conversion. The Original Image panel stays in color.
+
+- **JPEG** uses GPUI's grayscale draw flag for the main image. Both views reference the same decoded color frame. Sampling and hatching apply the same channel weights as GPUI to the encoded RGB values.
+- **DNG** starts with saturation at −1 in the existing RAW pipeline. Opening the Original Image panel submits one as-shot color render at up to 512 pixels on its longest edge. A background worker waits for the GPU and converts the result to the thumbnail's pixel format. Reopening the panel reuses that thumbnail. Opening another file drops the task that would publish the old one.

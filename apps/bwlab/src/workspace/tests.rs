@@ -654,3 +654,24 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
     }
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
 }
+
+#[test]
+fn original_image_panel_fits_the_color_photo_without_moving_the_work_surface() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    let photo = cx.debug_bounds("photo").unwrap();
+    click(&mut cx, "panels");
+    click(&mut cx, "menu-row-original-image");
+    assert!(cx.debug_bounds("original-thumbnail").is_none());
+    if let Some(path) = std::env::var_os("OPENCR_JPEG") {
+        window.update(&mut cx, |this, _, cx| this.open_path(path.into(), cx)).unwrap();
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("panel-original-image").unwrap();
+        let image = cx.debug_bounds("original-thumbnail").unwrap();
+        assert!(panel.contains(&image.origin) && panel.contains(&image.bottom_right()), "{image:?} {panel:?}");
+        window
+            .update(&mut cx, |this, _, cx| assert_eq!(this.viewport.read(cx).adjustments().saturation, -1.0))
+            .unwrap();
+    }
+    assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
+}

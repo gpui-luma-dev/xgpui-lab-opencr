@@ -86,7 +86,7 @@ impl ZoneSystem {
                         Choice::Channel(i) => panel.channel = i,
                     }
                     panel.sync(cx);
-                    workspace.sync_histogram(cx);
+                    workspace.sync_photo_panels(cx);
                     cx.notify();
                 })
                 .spawn(cx);

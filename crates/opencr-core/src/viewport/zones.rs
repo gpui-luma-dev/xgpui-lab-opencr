@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use gpui::{Context, RenderImage, Task};
 use image::{Frame, Rgba, RgbaImage};
-use crate::engine::histogram::{BINS, Zones, luma_bin};
+use crate::engine::histogram::{BINS, Zones, jpeg_gray, luma_bin};
 use super::{Camera, Viewport};
 
 #[derive(Default)]
@@ -16,6 +16,7 @@ pub(super) struct ZoneMask {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
+    grayscale: bool,
     photo: gpui::ImageId,
     camera: Camera,
     extent: [u32; 2],
@@ -32,11 +33,14 @@ impl Viewport {
     }
 
     pub(super) fn refresh_zone_mask(&mut self, zones: Zones, cx: &mut Context<Self>) {
-        let request = self
-            .jpeg
-            .as_ref()
-            .filter(|_| zones.bits() != 0 && !self.extent.contains(&0))
-            .map(|jpeg| Request { photo: jpeg.image.id, camera: self.camera, extent: self.extent, zones });
+        let request =
+            self.jpeg.as_ref().filter(|_| zones.bits() != 0 && !self.extent.contains(&0)).map(|jpeg| Request {
+                grayscale: self.jpeg_grayscale(),
+                photo: jpeg.image.id,
+                camera: self.camera,
+                extent: self.extent,
+                zones,
+            });
         if self.zone_mask.requested == request {
             return;
         }
@@ -81,6 +85,7 @@ impl Request {
         let scale = (1920.0 / vw.max(vh) as f32).min(1.0);
         let [w, h] = self.extent.map(|n| (n as f32 * scale).round().max(1.0) as u32);
         let mut mask = RgbaImage::new(w, h);
+        let tone = if self.grayscale { jpeg_gray } else { luma_bin };
         let [cx, cy] = self.camera.center;
         let step_x = vw as f32 / w as f32 / self.camera.zoom;
         let step_y = vh as f32 / h as f32 / self.camera.zoom;
@@ -96,7 +101,7 @@ impl Request {
                     continue;
                 }
                 let index = (sy as usize * width as usize + sx as usize) * 4;
-                let bin = luma_bin(bgra[index + 2] as usize, bgra[index + 1] as usize, bgra[index] as usize);
+                let bin = tone(bgra[index + 2] as usize, bgra[index + 1] as usize, bgra[index] as usize);
                 if self.zones.contains(bin * Zones::COUNT / BINS) {
                     mask.put_pixel(x, y, Rgba([0, 0, 255, 210]));
                 }
@@ -116,6 +121,7 @@ mod tests {
         zones.toggle(4);
         zones.toggle(6);
         let mut request = Request {
+            grayscale: true,
             photo: gpui::ImageId(1),
             camera: Camera { center: [18.0, 6.0], zoom: 1.0 },
             extent: [60, 12],

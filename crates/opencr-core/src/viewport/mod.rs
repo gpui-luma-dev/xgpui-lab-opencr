@@ -29,6 +29,7 @@ use crate::theme::LookExt;
 mod camera;
 mod histogram;
 mod jpeg;
+mod original;
 mod zones;
 mod crop;
 
@@ -58,6 +59,8 @@ enum Photo {
 
 pub struct Viewport {
     allow_jpeg: bool,
+    monochrome: bool,
+    original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
     zone_mask: zones::ZoneMask,
     look: Arc<Look>,
@@ -118,6 +121,8 @@ impl Viewport {
         Self {
             look,
             allow_jpeg: false,
+            monochrome: false,
+            original: Default::default(),
             jpeg: None,
             zone_mask: Default::default(),
             develop: None,
@@ -463,6 +468,16 @@ impl Viewport {
         &self.state
     }
 
+    /// Start each photo in neutral black and white, retaining the original color data.
+    pub fn with_monochrome_default(mut self) -> Self {
+        self.monochrome = true;
+        self
+    }
+
+    fn jpeg_grayscale(&self) -> bool {
+        self.shown_adjustments().saturation == -1.0
+    }
+
     /// Enable display of finished JPEG photos in workspaces without raw editing controls.
     pub fn with_jpeg_support(mut self) -> Self {
         self.allow_jpeg = true;
@@ -473,6 +488,7 @@ impl Viewport {
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
         self.histogram.invalidate_photo();
+        self.original.clear(cx);
         self.state = State::Loading(name.clone());
         self.render_error = None;
         self.file_name = Some(name.clone());
@@ -540,6 +556,9 @@ impl Viewport {
         self.jpeg = jpeg;
         self.source = size;
         self.adjust = self.file_adjustments();
+        if self.monochrome {
+            self.adjust.saturation = -1.0;
+        }
         self.preview = None;
         self.show_original = false;
         self.cropping = None;
@@ -752,7 +771,7 @@ impl Render for Viewport {
                                 Default::default(),
                                 jpeg.image.clone(),
                                 0,
-                                false,
+                                viewport.jpeg_grayscale(),
                             ) {
                                 log::error!("painting JPEG: {error:#}");
                             }

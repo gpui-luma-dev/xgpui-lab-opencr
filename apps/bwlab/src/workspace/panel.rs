@@ -1,6 +1,8 @@
 //! A panel: a header that drags, docks, pins, collapses and closes it, over its body.
 use std::{rc::Rc, cell::Cell};
-use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Point, Pixels, div, prelude::*, px};
+use gpui::{
+    StyledImage, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Point, Pixels, div, prelude::*, px,
+};
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 
@@ -118,6 +120,14 @@ impl Workspace {
                 body.child(opencr_core::histogram_view::inline_histogram(&self.look, counts))
             }
             PanelId::ZoneSystem => body.child(self.zones.view(&self.look, self.viewport.read(cx).histogram().cloned())),
+            PanelId::OriginalImage => {
+                body.overflow_hidden().children(self.viewport.read(cx).original_thumbnail().map(|image| {
+                    gpui::img(image)
+                        .debug_selector(|| "original-thumbnail".into())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain)
+                }))
+            }
             PanelId::Blank(_) => body,
             _ => body
                 .border_t_1()

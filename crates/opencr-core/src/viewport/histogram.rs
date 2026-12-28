@@ -52,8 +52,9 @@ impl Viewport {
         let worker = if let Some(jpeg) = &self.jpeg {
             // Share the decoded frame. Never copy or decode the full image for the plot.
             let image = jpeg.image.clone();
+            let grayscale = self.jpeg_grayscale();
             cx.background_executor().spawn(async move {
-                Ok(Histogram::sample_bgra(image.as_bytes(0).expect("decoded JPEG has one frame")))
+                Ok(Histogram::sample_bgra(image.as_bytes(0).expect("decoded JPEG has one frame"), grayscale))
             })
         } else if let Some(develop) = &self.develop {
             let job = match develop.start_histogram(self.shown_adjustments()) {
