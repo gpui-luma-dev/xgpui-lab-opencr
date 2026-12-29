@@ -1,4 +1,5 @@
 //! The workspace driven through its window.
+mod client_parity;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use xgpui_luma::theme::ThemeMode;
 
