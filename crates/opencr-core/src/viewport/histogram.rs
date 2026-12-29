@@ -45,7 +45,7 @@ impl Viewport {
         if self.show_original {
             Levels::default()
         } else {
-            self.levels
+            self.levels()
         }
     }
 
@@ -59,24 +59,28 @@ impl Viewport {
     }
 
     pub fn levels(&self) -> Levels {
-        self.levels
+        self.editor_snapshot().levels
     }
 
     /// Apply one handle edit to the latest settings, including changes by other controls.
     pub(crate) fn move_level(&mut self, handle: Handle, value: f32, cx: &mut Context<Self>) {
-        let mut levels = self.levels;
+        let mut levels = self.levels();
         levels.move_to(handle, value);
         self.set_levels(levels, cx);
     }
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
-        if self.has_image() && self.levels != levels {
-            self.pause_gradient_overlay(cx);
-            self.levels = levels;
-            self.remap_histogram();
-            self.render_frame(cx);
-            cx.notify();
+        if self.has_image() && self.levels() != levels {
+            self.editor.replace_levels(levels);
+            self.levels_changed(cx);
         }
+    }
+
+    pub(super) fn levels_changed(&mut self, cx: &mut Context<Self>) {
+        self.pause_gradient_overlay(cx);
+        self.remap_histogram();
+        self.render_frame(cx);
+        cx.notify();
     }
 
     fn remap_histogram(&mut self) {

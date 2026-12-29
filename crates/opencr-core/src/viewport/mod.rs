@@ -65,7 +65,7 @@ pub struct Viewport {
     monochrome: bool,
     original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
-    levels: crate::engine::levels::Levels,
+    editor: crate::editor::Session,
     clipping_warnings: bool,
     zone_mask: crate::engine::histogram::Zones,
     jpeg_preview: jpeg_preview::Preview,
@@ -135,7 +135,7 @@ impl Viewport {
             clipping_warnings: false,
             zone_mask: Default::default(),
             jpeg_preview: Default::default(),
-            levels: Default::default(),
+            editor: Default::default(),
             develop: None,
             presenter: Presenter::default(),
             surface: Arc::default(),
@@ -213,6 +213,7 @@ impl Viewport {
             self.pause_gradient_overlay(cx);
         }
         let orientation = self.adjust.geometry.orientation;
+        self.editor.replace_mask(adjust.gradient_mask);
         self.adjust = adjust;
         // An edit is judged on the edited image.
         self.show_original = false;
@@ -582,7 +583,7 @@ impl Viewport {
         self.jpeg_preview.reset_source(cx);
         self.gradient = Default::default();
         self.jpeg = jpeg;
-        self.levels = Default::default();
+        self.editor = Default::default();
         self.source = size;
         self.adjust = self.file_adjustments();
         if self.monochrome {

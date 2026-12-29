@@ -1,4 +1,4 @@
-//! One local adjustment. The viewport owns both the edit and its on-photo handles.
+//! One local adjustment. The session selects the target and the viewport draws its handles.
 use gpui::{App, Context, Entity, div, prelude::*, px};
 use opencr_core::{
     engine::gradient::{GradientMask, Shape, Ellipse},
@@ -134,7 +134,7 @@ impl Masks {
         let Some(mask) = v.adjustments().gradient_mask else {
             return body.child(self.linear.clone()).child(self.radial.clone());
         };
-        let editing = v.editing_gradient();
+        let editing = v.targets_gradient();
         let title = match mask.shape {
             Shape::Linear { .. } => "Linear gradient",
             Shape::Radial(_) => "Radial gradient",

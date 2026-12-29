@@ -10,6 +10,7 @@
 pub mod assets;
 mod color_status;
 pub mod engine;
+pub mod editor;
 pub mod histogram_view;
 #[cfg(target_os = "macos")]
 pub mod native_appearance;

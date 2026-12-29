@@ -2,13 +2,15 @@
 use std::time::Duration;
 use crate::engine::levels::BasicAdjustments;
 use super::*;
+use crate::editor::{ContextId, Edit, Snapshot, Target};
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
+
+const DESKTOP: ContextId = ContextId(0);
 
 const OVERLAY_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Editor {
-    active: bool,
     overlay: bool,
     /// A pending restore temporarily suppresses the user's overlay choice.
     restore: Option<Task<()>>,
@@ -22,13 +24,21 @@ enum Drag {
 
 impl Viewport {
     pub fn editing_gradient(&self) -> bool {
-        self.gradient.active && self.adjust.gradient_mask.is_some() && !self.show_original
+        self.targets_gradient() && !self.show_original
+    }
+
+    pub fn targets_gradient(&self) -> bool {
+        self.editor_snapshot().target == Target::Gradient
     }
 
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.gradient.active != active || (!active && self.gradient.overlay) {
+        let target = if active { Target::Gradient } else { Target::Photo };
+        if self.editor_snapshot().target != target || (!active && self.gradient.overlay) {
+            if self.editor.select(DESKTOP, target).is_err() {
+                return;
+            }
             self.drag = None;
-            self.gradient = Editor { active, overlay: active, ..Default::default() };
+            self.gradient = Editor { overlay: active, ..Default::default() };
             self.render_frame(cx);
             cx.notify();
         }
@@ -72,22 +82,27 @@ impl Viewport {
         }
     }
 
-    /// The Adjustments panel follows edit mode, independent of red overlay visibility.
-    pub fn active_basic(&self) -> BasicAdjustments {
-        if self.editing_gradient() {
-            self.adjust.gradient_mask.unwrap().basic
-        } else {
-            self.levels.basic()
-        }
+    pub fn editor_snapshot(&self) -> Snapshot {
+        self.editor.snapshot(DESKTOP)
     }
 
-    pub fn set_active_basic(&mut self, basic: BasicAdjustments, cx: &mut Context<Self>) {
-        if self.editing_gradient() {
-            let mut mask = self.adjust.gradient_mask.unwrap();
-            mask.basic = basic;
-            self.set_gradient_mask(Some(mask), cx);
-        } else {
-            self.set_levels(self.levels.with_basic(basic), cx);
+    pub fn active_basic(&self) -> BasicAdjustments {
+        self.editor_snapshot().basic()
+    }
+
+    pub fn edit_basic(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        if !self.has_image() {
+            return;
+        }
+        let before = self.editor_snapshot();
+        let Ok(after) = self.editor.apply(DESKTOP, before.command(edit)) else {
+            return;
+        };
+        if after.revision != before.revision {
+            match after.target {
+                Target::Photo => self.levels_changed(cx),
+                Target::Gradient => self.set_gradient_mask(after.mask, cx),
+            }
         }
     }
 

@@ -1096,6 +1096,16 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     let global = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
     let before = global(&mut cx);
     click(&mut cx, "mask-add");
+    let toggle_masks = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                this.change(cx, |layout| layout.toggle_collapsed(PanelId::Masks));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    toggle_masks(&mut cx);
+    toggle_masks(&mut cx);
     let slider = cx.debug_bounds("basic-brightness").unwrap();
     cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
     cx.run_until_parked();
@@ -1103,7 +1113,17 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     let active =
         |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).active_basic()).unwrap();
     let masked = active(&mut cx);
-    assert!(masked.brightness > 0);
+    assert_eq!(masked.brightness, 50);
+
+    use opencr_core::editor::{ContextId, Edit, Field, Session, Target};
+    let mut script = Session::default();
+    let client = ContextId(1);
+    script.replace_mask(Some(Default::default()));
+    script.select(client, Target::Gradient).unwrap();
+    let command = script.snapshot(client).command(Edit::Set(Field::Brightness, 50));
+    let expected = script.apply(client, command).unwrap();
+    let desktop = window.update(&mut cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    assert_eq!(desktop, expected);
     click(&mut cx, "mask-done");
     assert_eq!(active(&mut cx), before.basic());
     let slider = cx.debug_bounds("basic-brightness").unwrap();

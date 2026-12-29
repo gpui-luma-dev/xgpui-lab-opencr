@@ -61,7 +61,7 @@ fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
             let (target, _) = v.jpeg_overlay(bounds).unwrap();
             assert_eq!(target.size.width, gpui::px(32. * 0.51));
             let cover = v.jpeg_preview.overview().unwrap();
-            assert_eq!(cover.as_bytes(0).unwrap()[0], v.levels.table()[128]);
+            assert_eq!(cover.as_bytes(0).unwrap()[0], v.levels().table()[128]);
         })
     });
     app.run_until_parked();
@@ -255,7 +255,8 @@ fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
 fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
     use gpui::AppContext;
     use crate::{
-        engine::{gradient::GradientMask, levels::BasicAdjustments},
+        engine::gradient::GradientMask,
+        editor::{Edit, Field},
         viewport::{Photo, jpeg::Jpeg},
     };
     let app = gpui::TestAppContext::single();
@@ -269,7 +270,7 @@ fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
             v.camera = Camera { center: [4., 4.], zoom: 1. };
             v.set_gradient_mask(Some(GradientMask::default()), cx);
             v.edit_gradient(true, cx);
-            v.set_active_basic(BasicAdjustments { brightness: 50, ..Default::default() }, cx);
+            v.edit_basic(Edit::Set(Field::Brightness, 50), cx);
             v.edit_gradient(false, cx);
         })
     });

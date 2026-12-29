@@ -225,9 +225,6 @@ impl Workspace {
             Default::default()
         };
         self.viewport.update(cx, |view, cx| {
-            if !visible(PanelId::Masks) {
-                view.edit_gradient(false, cx);
-            }
             view.set_histogram_visible(zones || visible(PanelId::Histogram) || visible(PanelId::Levels), cx);
             view.set_zone_mask(mask, cx);
             view.set_original_visible(visible(PanelId::OriginalImage), cx);

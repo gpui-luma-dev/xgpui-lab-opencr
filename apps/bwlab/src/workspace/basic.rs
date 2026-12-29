@@ -1,7 +1,11 @@
 //! Brightness and contrast controls share the viewport's display curve with the Levels editor.
 use gpui::{App, Context, Entity, div, prelude::*, px};
 use lucide_svg_static::Icon;
-use opencr_core::{engine::levels::BasicAdjustments, tools::ButtonFlag};
+use opencr_core::{
+    editor::{Edit, Field},
+    engine::levels::BasicAdjustments,
+    tools::ButtonFlag,
+};
 use xgpui_luma::{
     controls::{button::Button, slider::Slider},
     infra::icon::lucide_icon,
@@ -11,12 +15,13 @@ use xgpui_luma::{
 use xgpui_luma_look_radix::{self as radix, Look};
 use super::{Workspace, controls::icon_button};
 
-type Row = (&'static str, &'static str, fn(&mut BasicAdjustments) -> &mut i8);
+type Row = (&'static str, &'static str, Field);
 
 struct Group {
     title: &'static str,
     toggle: &'static str,
     reset: &'static str,
+    reset_edit: Edit,
     rows: &'static [Row],
 }
 
@@ -25,25 +30,27 @@ const GROUPS: [Group; 2] = [
         title: "Brightness Adjustments",
         toggle: "basic-toggle",
         reset: "basic-reset",
+        reset_edit: Edit::ResetBrightness,
         rows: &[
-            ("basic-brightness", "Brightness", |b| &mut b.brightness),
-            ("basic-whites", "Whites", |b| &mut b.whites),
-            ("basic-highlights", "Highlights", |b| &mut b.highlights),
-            ("basic-midtones", "Midtones", |b| &mut b.midtones),
-            ("basic-shadows", "Shadows", |b| &mut b.shadows),
-            ("basic-blacks", "Blacks", |b| &mut b.blacks),
+            ("basic-brightness", "Brightness", Field::Brightness),
+            ("basic-whites", "Whites", Field::Whites),
+            ("basic-highlights", "Highlights", Field::Highlights),
+            ("basic-midtones", "Midtones", Field::Midtones),
+            ("basic-shadows", "Shadows", Field::Shadows),
+            ("basic-blacks", "Blacks", Field::Blacks),
         ],
     },
     Group {
         title: "Contrast Adjustments",
         toggle: "contrast-toggle",
         reset: "contrast-reset",
+        reset_edit: Edit::ResetContrast,
         rows: &[
-            ("contrast", "Contrast", |b| &mut b.contrast.amount),
-            ("soft-contrast", "Soft Contrast", |b| &mut b.contrast.soft),
-            ("hard-contrast", "Hard Contrast", |b| &mut b.contrast.hard),
-            ("amplify-whites", "Amplify Whites", |b| &mut b.contrast.amplify_whites),
-            ("amplify-blacks", "Amplify Blacks", |b| &mut b.contrast.amplify_blacks),
+            ("contrast", "Contrast", Field::Contrast),
+            ("soft-contrast", "Soft Contrast", Field::Soft),
+            ("hard-contrast", "Hard Contrast", Field::Hard),
+            ("amplify-whites", "Amplify Whites", Field::AmplifyWhites),
+            ("amplify-blacks", "Amplify Blacks", Field::AmplifyBlacks),
         ],
     },
 ];
@@ -57,10 +64,10 @@ impl Basic {
         Self { sections: std::array::from_fn(|i| Section::new(i, look, cx)) }
     }
 
-    pub fn sync(&self, enabled: bool, mut basic: BasicAdjustments, cx: &mut App) {
+    pub fn sync(&self, enabled: bool, basic: BasicAdjustments, cx: &mut App) {
         for section in &self.sections {
             for ((_, _, field), slider) in section.rows.iter().zip(&section.sliders) {
-                let value = *field(&mut basic);
+                let value = field.value(basic);
                 slider.update(cx, |slider, cx| {
                     slider.set_enabled(enabled, cx);
                     if slider.value() != f32::from(value) {
@@ -86,7 +93,7 @@ struct Section {
 
 impl Section {
     fn new(index: usize, look: &Look, cx: &mut Context<Workspace>) -> Self {
-        let Group { title, toggle, reset, rows } = GROUPS[index];
+        let Group { title, toggle, reset, reset_edit, rows } = GROUPS[index];
         let collapsed = ButtonFlag::default();
         let arrow = collapsed.clone();
         let header = radix::Button::new(toggle)
@@ -114,13 +121,7 @@ impl Section {
             .spawn(cx);
         let reset = icon_button(reset, Icon::RotateCcw, look)
             .on_activate(cx, move |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| {
-                    let mut basic = v.active_basic();
-                    for (_, _, field) in rows {
-                        *field(&mut basic) = 0;
-                    }
-                    v.set_active_basic(basic, cx);
-                });
+                this.viewport.update(cx, |v, cx| v.edit_basic(reset_edit, cx));
             })
             .spawn(cx);
         let sliders = rows
@@ -133,11 +134,7 @@ impl Section {
                     .value(0.)
                     .enabled(false)
                     .on_value_changed(cx, move |this: &mut Workspace, _, value, cx| {
-                        this.viewport.update(cx, |v, cx| {
-                            let mut basic = v.active_basic();
-                            *field(&mut basic) = value.round() as i8;
-                            v.set_active_basic(basic, cx);
-                        });
+                        this.viewport.update(cx, |v, cx| v.edit_basic(Edit::Set(field, value.round() as i8), cx));
                     })
                     .spawn(cx)
             })
@@ -145,7 +142,7 @@ impl Section {
         Self { header, collapsed, reset, rows, sliders }
     }
 
-    fn view(&self, chrome: &LumaChrome, mut basic: BasicAdjustments) -> impl IntoElement {
+    fn view(&self, chrome: &LumaChrome, basic: BasicAdjustments) -> impl IntoElement {
         let header = div()
             .flex()
             .items_center()
@@ -157,7 +154,7 @@ impl Section {
             !self.collapsed.get(),
             |body| {
                 body.children(self.rows.iter().zip(&self.sliders).map(|(&(id, label, field), slider)| {
-                    let value = *field(&mut basic);
+                    let value = field.value(basic);
                     div()
                         .flex()
                         .items_center()
