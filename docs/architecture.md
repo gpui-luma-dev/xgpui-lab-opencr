@@ -1,274 +1,284 @@
-# Editor architecture
+# State-driven image editor architecture
 
-**Status — Proposed.** This document defines the application boundary for BW Lab and the shared imaging engine. It describes intended behavior. The current code still coordinates most edits through the viewport.
+**Status — Proposed.** BW Lab is the first planned desktop client of a shared image editor core. The editor can also run headlessly, execute scripts and accept remote commands. The examples describe the proposed API.
 
-**Decision.** Give each open editor one headless session. All clients issue typed commands, read snapshots and subscribe to events through that session. The session owns state transitions. A scheduler turns changes in required outputs into bounded CPU and GPU work.
+**Decision.** Give each open image document one session that serializes changes to its state. Desktop controls, tools, scripts and remote clients use the same commands and queries. Each transition finishes quickly and describes any work to run afterward. Workers return results to the session for a decision.
 
-A useful acceptance test is to edit a gradient, wait for a preview and undo the edit from a process that has never created a window. The same sequence through Luma controls must produce the same document and pixels.
+A remote client requests an automatic crop. While the editor calculates it, a desktop user adjusts the crop manually and presses Undo. The image looks just as it did before. **May the editor still apply the automatic crop?** No. Undo restored the content and advanced the revision. The remote operation must report a conflict.
 
-[Ownership](#3-ownership-and-identity) · [Commands and queries](#4-commands-and-queries) · [Gestures](#5-gestures-concurrency-and-history) · [Events](#6-events-and-delivery) · [Jobs](#7-jobs-and-scheduling) · [Imaging](#8-imaging-contracts) · [Example](#9-worked-example--two-clients-one-edit) · [Migration](#10-rust-boundaries-and-migration)
+[State](#1-state-and-ownership) · [Transitions](#2-how-state-changes) · [Tools](#3-tool-coordination) · [History](#4-transactions-and-history) · [Operations](#5-immediate-and-asynchronous-work) · [Clients](#6-scripting-and-remote-control) · [Example](#7-two-clients-and-a-late-result) · [Adoption](#8-implementation-and-verification)
 
-## 1. Why introduce a session?
+## 1. State and ownership
 
-Today a [slider callback](../apps/bwlab/src/workspace/basic.rs) asks the [viewport](../crates/opencr-core/src/viewport/gradient.rs) where to write brightness. [Panel visibility](../apps/bwlab/src/workspace/mod.rs) can end gradient editing. [Rendering](../crates/opencr-core/src/viewport/mod.rs) and [histogram scheduling](../crates/opencr-core/src/viewport/histogram.rs) then interpret the edit separately.
+Several things can be true at once. A document can be ready, a user can be dragging a crop handle, an export can be running and the preview can be stale. A single busy flag would disable valid commands and tell a script very little about what it should wait for.
 
-That makes a layout decision capable of changing image data. For example, creating a mask, hiding and restoring the panels with Shift-Tab, then moving Brightness currently changes the whole photo. The proposed design gives layout no authority to change the adjustment target.
+Model these as independent state machines with explicit rules for how they interact.
 
-The scope here is control, coordination and image-processing consistency. Project file formats, persistence, network transports and new masking algorithms are separate decisions.
+| Scope | Authoritative state | Who changes it |
+| --- | --- | --- |
+| Application | Starting, running or shutting down. Open sessions, pending opens, client identities and grants | Application coordinator |
+| Image document | Source image reference, stable object IDs, relationships and editable values | Session through a committed transaction or history traversal |
+| Session | Ready, closing or closed. Current revision, history cursor, save point and active write transaction | Session coordinator |
+| Editing context | Selection, active tool, temporary tool and interaction state | Session's tool controller for that context |
+| View | Pan, zoom, viewport extent, presentation options and preview requests | Session on behalf of the owning client |
+| Operation | Owner, input version, progress, cancellation state and outcome | Coordinator that accepted the operation |
+| Runtime | Queues, execution attempts, caches and resource lifetimes | Scheduler and workers |
+| Workspace | Panels, focus, shortcuts and control instances | Desktop client |
 
-## 2. How the parts fit together
+An open request belongs to the application until it succeeds. Only then does the application publish a ready session. A failed open leaves existing sessions usable. Reopening the same document gives it a fresh session ID, so a late message from the previous session cannot affect it.
+
+Several windows or clients may share a session. They share committed content and history. Each gets its own editing context and views by default. A remote client operating a particular desktop context must request access to it explicitly. A script can address document objects without creating a view or activating a tool.
+
+### How states combine
+
+Represent mutually exclusive states as enum variants carrying the data valid in that state. For example, only an open transaction has an owner and draft. Check relationships between state machines in the transition that changes them.
+
+| State machine | Allowed transitions | Invariant |
+| --- | --- | --- |
+| Session | `Ready → Closing → Closed` | Resolve unsaved changes before entering `Closing`. A closed session cannot reopen |
+| Transaction | `Idle → Open → Idle` | Only the owner can update or finish a draft. The session can cancel it on owner loss |
+| Tool interaction | `Idle → Active ⇄ Suspended`, then back to `Idle` | Suspension preserves ownership. A writing interaction always has a matching open transaction |
+| Work request | `Pending → Ready`, `Failed`, `Cancelled` or `Superseded` | A terminal request never changes outcome. A new request can coexist with a previous result |
+
+For example, Undo requires a ready session, an idle transaction, a preceding history entry and permission to edit. A running export changes none of those conditions. A drag changes one, so it disables Undo until the draft is resolved.
+
+### What a snapshot means
+
+A query returns an immutable snapshot at a complete transition boundary. A reader can distinguish the committed document from an optional draft and can see which operations and results belong to each. Runtime handles and UI objects stay with their owners.
+
+| Identifier | Question it answers |
+| --- | --- |
+| Session ID + document revision | Which committed version did the caller inspect? |
+| History node ID | Which saved or undoable content is current? |
+| Transaction ID + update number | Which draft did the tool produce? |
+| Context ID and view ID + view revision | Whose interaction and which presentation settings apply? |
+| Session sequence | Which state transitions has a subscriber observed, including changes without a document edit? |
+
+**Derive answers from state.** Compute `modified` from the history cursor and save point, command availability from the same rules used at execution, and result freshness by comparing requested and available inputs. A new operation can change the session sequence while leaving the document revision untouched.
+
+## 2. How state changes
 
 ```text
-     Luma controls       Command palette       Automation
-          │                     │                   │
-          └──────────── commands and queries ────────┘
-                                │
-                       Headless editor session
-                       ┌─────────────────────────────┐
-                       │ Validate → apply → publish  │── events → subscribers
-                       │ State and read snapshots    │── replies → callers
-                       │ Output requirements         │
-                       └──────┬───────────────▲──────┘
-                              │               │
-                       immutable inputs    job messages
-                              ▼               │
-                       Scheduler → CPU / GPU workers
+ Desktop UI       Script       Remote client
+      └─────────────┼──────────────┘
+                    ▼
+         Image editor API ──── queries ───► immutable snapshots
+                    │
+                 commands
+                    ▼
+           Serialized transition ─────────► receipts and events
+              │             ▲
+           effects       results, failures, timers
+              ▼             │
+           Runtime and workers
 ```
 
-| Contract | Question it answers | Example |
-| --- | --- | --- |
-| Command | What should change? | Set brightness on mask 7 to +25 |
-| Query | What is true now? | Which settings and preview belong to this photo? |
-| State | Who owns the answer? | The session holds the current document and edit target |
-| Event | What happened? | The session accepted a new preview for revision 42 |
-| Job | What work is still outstanding? | Render the preview for a specified view and revision |
+The application routes each input to the coordinator that owns the state. Each coordinator processes one input at a time. Independent sessions can progress concurrently. No transition waits for file access, a worker, network traffic, a client callback or another command.
 
-**Processing must finish with zero event subscribers.** The session requests required outputs directly. A histogram widget can express demand for counts, but no widget must hear an image-loaded event to start processing.
+```rust
+enum Input {
+    Command(Envelope),
+    OperationUpdate(OperationUpdate),
+    TimerExpired(TimerId),
+    ClientDisconnected(ClientId),
+}
 
-## 3. Ownership and identity
+struct Transition {
+    next: State,
+    changes: ChangeSet,
+    effects: Vec<Effect>,
+    events: Vec<Event>,
+}
 
-The session serializes commands, timer expirations and worker messages. Only the session changes authoritative state. A query observes one complete transition, never a partially applied edit.
-
-| Owner | Owns | Lifetime |
-| --- | --- | --- |
-| Document | Source identity, geometry, global adjustments, Levels, local selections and their adjustments | Current photo |
-| Editing session | Active target, tool, gesture, draft values, undo and redo | Current editing context |
-| View | Camera, viewport extent, comparison, overlay preference and temporary suppression | One view of the document |
-| Workspace | Docking, panel visibility, focus, shortcuts, control instances | One UI client |
-| Scheduler and engine | Running tasks, GPU resources, decoded pixels, intermediate buffers and caches | Until released or invalidated |
-
-The session owns the document, editing context and registered view descriptions. Each client can register its own view. An automation preview can request a different size without moving the desktop camera.
-
-The session exposes job status and output references. Workers own their temporary buffers. A GPU texture, GPUI entity or task handle never becomes a document field.
-
-### Identity rules
-
-- **Session ID** routes a request to an editor. **Source ID** identifies one successful load, even when a path is reopened. A separate open request ID distinguishes competing loads before either succeeds.
-- **Document revision** advances once per committed edit, including undo and redo. Restoring old values gets a fresh revision.
-- **Gesture ID and update number** distinguish transient drafts based on the same committed revision. **View ID and view revision** distinguish different cameras or display settings.
-- **Mask ID** is stable across reordering and undo. Deleting a mask invalidates commands targeting it. IDs are never reassigned to a different mask.
-- **Command ID** identifies a client request. **Job ID** identifies one execution attempt. **Event sequence** orders notifications within a session. These IDs answer different questions.
-
-### Editing and viewing are independent
-
-Selection and the active tool belong to the shared editing context. An explicitly targeted command can edit another mask without selecting it. Only a selection or tool command changes the shared context, except when the selected object ceases to exist.
-
-The adjustment target is either global or a specific mask. The current tool determines how pointer input is interpreted. The overlay preference determines whether the selection is painted. Hiding the overlay changes neither the target nor the tool.
-
-| Action | Target and tool | Presentation |
-| --- | --- | --- |
-| Create or edit a gradient | Select its ID and enter gradient editing | Show handles and coverage. Suspend camera gestures |
-| Adjust brightness or contrast | Keep the target captured at gesture start | Suppress coverage until 500 ms after the last change |
-| Move, rotate or feather a gradient | Change selection geometry | Respect the overlay preference |
-| Hide panels or enter photo-only view | Preserve the editing context | Suppress editing chrome and suspend direct manipulation until restored |
-| Choose Done | Return to global controls and navigation | Hide handles and coverage. Keep the local effect |
-| Remove the active mask | Return to global controls and navigation | Cancel its pending timers and remove its effect |
-
-Manual Hide takes precedence over automatic restoration. A timer carries the view, mask and suppression generation. A later adjustment replaces it. A stale timer cannot reveal another mask. Commands that would leave an unfinished gesture must first commit or cancel it explicitly.
-
-## 4. Commands and queries
-
-### Command processing
-
-A command carries the session, client and command IDs, a typed operation and its arguments. Document mutations identify the source and target. Automation writes include the document revision the caller inspected. The session supplies the same preconditions for local gestures.
-
-1. Check the client's permissions, current source, revision, target existence, supported operation and parameter ranges.
-2. Reject invalid requests without changing state, starting work or adding history. Return a specific reason such as stale revision, invalid mask, unsupported adjustment or edit in progress.
-3. Apply a valid request atomically. Record the affected inputs and any history entry. A no-op returns the existing revision without scheduling work.
-4. Reconcile required outputs, then return a receipt with the command ID, resulting event sequence and document revision, created IDs and any pending work. Publish events after state is readable.
-
-A receipt distinguishes an applied edit from an accepted asynchronous request. Opening a file is accepted before decoding completes. Setting brightness can be applied while its preview is still pending. A repeated command ID with the same payload returns the original receipt within the session's retry window. Reuse with different arguments is rejected.
-
-| Command family | Representative operations | Important constraint |
-| --- | --- | --- |
-| Source | Open, cancel open, close | Only the latest accepted open may install a source |
-| Selection and tools | Select target, enter tool, finish tool | Validate tool and target together |
-| Masks | Create, change geometry, invert, remove | Return a stable ID on creation |
-| Adjustments | Set brightness, exposure or contrast, reset a group | Explicit target. Levels handles remain global |
-| Transactions | Begin, update, commit, cancel, undo, redo | A gesture has one owner and one target |
-| View and work | Set overlay, compare, request preview, cancel job | Address a particular view or job |
-
-A command catalog describes stable names, argument types, units, supported targets and availability. The palette uses it for discovery. Automation can inspect the same catalog. The session revalidates at execution because a displayed action may become unavailable.
-
-### Who can issue commands?
-
-A trusted host binds each client to a session and grants capabilities. A read-only assistant can inspect allowed settings and request a preview. Editing, changing the shared selection, cancelling another client's work and opening a file require separate permissions. An external client cannot gain access by naming a source ID or supplying a local path. The host resolves authorized source and output handles.
-
-A palette action and a slider use the same operation descriptor. For example, Brightness takes a signed percentage from −100 to +100 and accepts a global or mask target. The palette resolves the current target when invoked. A drag resolves it once on pointer down. An AI supplies the ID it inspected. All three receive the same validation result for the same inputs.
-
-### Queries
-
-Queries are read-only and return a consistent snapshot with its event sequence. Reading a preview never starts a render. A client that needs new work explicitly requests it.
-
-| Query | Result |
-| --- | --- |
-| Describe session | Source, committed revision, active draft, selected target, tool and available actions |
-| Read adjustments or masks | Typed values, units and stable IDs for an explicit target |
-| Read output | Requested and available versions, readiness, dimensions or sampling information, and a result handle |
-| Inspect command or job | Correlation IDs, status, progress when known, result or structured error |
-
-A client may read the last good preview while a new one renders. The response identifies it as stale. An automation client can require an exact committed revision and receive pending, superseded or unavailable instead of silently inspecting different pixels.
-
-## 5. Gestures, concurrency and history
-
-A slider drag, gradient move or future brush stroke is one edit transaction. Begin captures the owner, target, source, base revision and starting values. Updates replace draft values and request interactive previews. Commit installs the final values once and creates one undo entry. Cancel discards the draft and restores the committed view. A single palette action uses the same rules in one step.
-
-Initially allow one document-writing gesture per session. Other clients may query, subscribe or change their own view. Conflicting writes receive an edit-in-progress response. A client must re-read state before retrying a stale write. Losing pointer capture or disconnecting the owning client cancels an uncommitted gesture.
-
-Undo and redo restore document values and invalidate dependent outputs through the same path as an edit. Selection is reconciled if its mask disappears. Camera changes, event delivery, preview completion and overlay timers create no history entries.
-
-## 6. Events and delivery
-
-An event contains a session sequence, kind, relevant source and revision, and the command, gesture or job IDs that caused it. Payloads contain changed IDs or result handles. Pixel buffers stay in the imaging layer.
-
-| Event family | Examples | Delivery rule |
-| --- | --- | --- |
-| Document and editing | Source installed, target changed, draft updated, edit committed, edit cancelled | Preserve transition order. Intermediate draft updates may be combined |
-| Work | Job started, progress, completed, failed, cancelled, superseded | Progress is optional. Each accepted job has one terminal outcome |
-| Outputs | Preview ready, histogram ready, output failed | Publish readiness only after accepting and installing a matching result |
-
-Clients obtain a snapshot and a subscription starting immediately after its sequence in one operation. This closes the gap between reading state and listening for changes. Delivery is asynchronous and filtered. Subscribers cannot re-enter a transition. Commands issued in response to an event join the normal queue.
-
-Each subscription has a bounded queue. Combine replaceable updates for the same gesture or job. If an ordered notification would be lost, mark the subscription as needing resynchronization. The client obtains a new snapshot and checks outstanding job IDs. Slow or disconnected clients cannot stall rendering.
-
-A client waiting for a preview correlates by requested output and version. One command may require several jobs, several callers can share one job, and a cache hit needs no job at all. The receipt identifies a ready result or a pending request. Subscribe before issuing the command, then check the receipt and query status if events arrived before the reply.
-
-A completed job means its work finished. A ready preview means the session has accepted pixels for a requested output. Neither guarantees that a window has presented a frame.
-
-## 7. Jobs and scheduling
-
-The session describes **which outputs are needed**. The scheduler owns dependencies, priority, concurrency and cancellation. Workers receive immutable snapshots and return progress, a result or an error through an internal queue. Public events are emitted by the session after it processes these messages.
-
-### Dependencies and invalidation
-
-```text
-Source → decode and orient ─┬─→ original thumbnail
-                            └─→ develop and apply local edits
-                                     ├─→ input histogram → remap through global Levels
-                                     └─→ global Levels → graded preview → view overlays
+trait StateMachine {
+    fn transition(state: &State, input: Input) -> Result<Transition, Rejection>;
+}
 ```
 
-This is a dependency diagram. The GPU may fuse stages. The CPU may cache intermediate samples. Both must honor the same output definitions.
+This sketch shows the boundary. The host supplies time and identifiers as inputs so a test can replay the same decisions. Immutable snapshots share unchanged data.
 
-| Change | Work required | Reuse |
+1. **Validate.** Check client capabilities, session lifetime, target existence, expected revision, arguments and transaction ownership. A rejection returns a reason without starting work or changing history.
+2. **Decide.** Apply the command or internal message to private state. Record changed objects and properties in a `ChangeSet`. Reconcile tool targets, command availability and required outputs.
+3. **Install.** Publish the next snapshot, history changes and pending operation records atomically. Advance the session sequence once per visible transition. A no-op preserves the existing revision and schedules no work.
+4. **Deliver.** Return the receipt, enqueue effects and deliver events asynchronously. A subscriber that issues a command joins the normal queue. A dispatch failure returns as an operation failure.
+
+An **effect** is a request to run work outside the transition. An **event** describes something already accepted. Required processing must finish with zero subscribers. Closing a tool's panel cannot interrupt an accepted export.
+
+## 3. Tool coordination
+
+The tool controller decides who receives input in each editing context. A tool interprets the interaction and issues semantic commands. The session owns document changes. Other tools observe the resulting snapshot and change set. They never need to call one another to keep their values synchronized.
+
+Separate the **active tool**, the **target** and the **owner of an interaction**. Activating a tool does not acquire a document write transaction. Starting a manipulation captures its owner, target IDs and base revision once.
+
+| Input | Rule | Result |
 | --- | --- | --- |
-| New source | Decode, prepare image, render requested outputs | No pixels from the previous source after installation |
-| RAW noise reduction | Rebuild the affected source processing and downstream grade | Decoded sensor data |
-| Mask geometry with an active effect | Recompute coverage, local result, preview and input histogram | Source processing and unchanged tone tables |
-| Geometry of a neutral mask | Update handles and visible coverage | Graded image and counts |
-| Local brightness | Update local tone table, graded preview and input histogram | Geometry and source samples |
-| Global Levels or global basic tone controls | Update display curve and remap existing input counts | Pre-Levels samples and counts |
-| Zoom or resize | Resample the view | Document grade and full-photo histogram |
-| Overlay, comparison divider or clipping display | Recompose the view | Graded pixels and histogram |
-| Panel visibility | Update demand for optional outputs | Document, edit target and valid cached results |
+| Activate a tool | Check its requirements against the context | Deactivate the previous idle tool and route input to the new one |
+| Begin manipulation | Target is valid and the session has no writer | Capture input and begin a draft |
+| Temporarily pan the image | Current tool supports suspension | Suspend it, retain its draft and route input to the pan tool |
+| Release the temporary tool | Revalidate the suspended interaction | Resume it if valid, otherwise cancel it |
+| Replace the active tool during a draft | Require an explicit commit or cancellation first | Reject an unresolved switch with `EditInProgress` |
+| Escape, lost capture or owner disconnect | Resolve the owning interaction, including a suspended one | Discard its draft, release input and invalidate pending draft work |
+| Target removed by an edit or history traversal | Reconcile every affected context in the same transition | Clear invalid selections and return incompatible tools to an idle state |
+| Hide a panel or change layout | Change presentation and optional work demand only | Preserve the active tool, target and document |
 
-### Job lifecycle
+Only one tool owns direct input in a context at a time. Inspectors and background services can continue observing. A command with an explicit target can operate independently of selection, subject to the same transaction rules. Timers carry a context and generation so an expired timer cannot change a later interaction.
 
-| From | Trigger | Outcome |
-| --- | --- | --- |
-| Queued | Dependencies ready and a worker slot available | Running |
-| Queued or running | Last requester cancels | Cancelled. Ignore any later result |
-| Queued or running | Newer inputs replace an interactive request | Superseded. Schedule the latest inputs |
-| Running | Valid result accepted | Completed. Install the output before notifying clients |
-| Queued or running | Required dependency or execution fails | Failed. Include stage, cause and retry policy |
+## 4. Transactions and history
 
-Cancellation ends a request immediately. Shared jobs continue for remaining requesters. A logically cancelled GPU job still occupies its physical slot until the device releases it. A retry gets a new job ID so a late completion cannot satisfy the retry.
+Start with **one document writer per session**. Other clients can query, subscribe, navigate their own views and start read-only work on committed snapshots. Conflicting writes, Undo and Redo during an open draft return `EditInProgress`. The caller can explicitly finish its own edit first.
 
-### Execution policy
-
-- Give interactive previews priority. Bound concurrent work per device. Start with one running and one replaceable pending request per interactive output and view. Share identical work across consumers.
-- Coalesce replaceable previews and progress. Preserve ordered edits and stroke samples. A requested exact result must complete for its specified inputs or report an explicit terminal outcome.
-- Track demand independently for each consumer. Closing Histogram must leave counts available to Levels, Zone System or an automation request. Release optional work when the last consumer leaves.
-- Cancel queued work immediately. Running CPU jobs check cancellation at safe boundaries. Submitted GPU work may finish. Retain its resources until safe to release and reject obsolete results.
-- Key each output by the inputs it actually consumes. For example, histogram counts exclude camera position and overlay visibility. Preview pixels include camera and extent. Display overlays have a separate key. A revision identifies a snapshot, while input keys allow reuse across unrelated revisions.
-- Before publication, compare the result's source, output key and request generation with current demand. Reject late failures as well as late successes. Keep the last valid same-source grade visible during replacement. Never label a fallback as current.
-
-### Failure and replacement
-
-While opening B, keep A intact until B is ready to install. Reject edits during the pending switch. If C supersedes B, a late result from B cannot install or report an error against C. Failure leaves A available and reports the failed request. With no prior photo the session returns to empty.
-
-A failed preview leaves the committed edit intact. Report the failing stage and whether retry is possible. A histogram failure must not block the image. On session close, reject new work, cancel pending requests, detach subscribers and release resources after in-flight use ends.
-
-## 8. Imaging contracts
-
-**Selection and effect.** A selection evaluates coverage from zero to one. A local adjustment owns the selection, inversion and parameter values. Zero coverage preserves the input exactly. Full coverage applies the entire effect. Inversion complements coverage. The first version retains one mask. Brush and range tools can later supply coverage through the same contract.
-
-**Coordinates.** Store geometry relative to a canonical oriented, uncropped source. Map pointer positions through the inverse view and crop transforms. Project the same geometry into preview, histogram and full-resolution rendering. Measure distances and rotation in image pixels to preserve circles and perpendicular gradients on non-square images. Migrating the current crop-relative handles requires a conversion through the existing frame transform.
-
-**Processing order.** Preserve BW Lab's current distinction between scene exposure and displayed monochrome tones. RAW local exposure acts in linear light before tone mapping. JPEG starts from already developed data. Local brightness and contrast apply to encoded monochrome tones before global Levels and global basic adjustments. Use the same coverage for each stage and specify rounding at output boundaries. RAW and JPEG source values need not match.
-
-**Output boundaries.** Original and the before side of comparison bypass user edits. The graded image includes global and local edits. Red coverage, handles, clipping warnings and zone stripes are presentation only. Keep a reusable graded image when toggling an overlay. A headless request for graded pixels must include global Levels even without a display pass.
-
-**Histogram meaning.** Input counts measure the locally adjusted image before global Levels. The displayed distribution is an estimate remapped through the global curve. Expose the sampling method and revision with the counts. See [current histogram behavior](histogram.md) for the JPEG sampling budget, RAW reduction and remapping assumptions.
-
-## 9. Worked example — two clients, one edit
-
-| Step | Session and scheduler | What clients observe |
-| --- | --- | --- |
-| 1 | The UI begins a brightness drag on mask 7 at revision 41 | The palette and AI can read the target and draft owner |
-| 2 | Updates request +10, +18 and +25. The scheduler drops the pending +18 preview | The overlay pauses. The UI can show intermediate pixels |
-| 3 | An AI requests a conflicting edit based on revision 41 | It receives edit in progress. The drag retains its target |
-| 4 | The UI commits +25 as revision 42 | One undo entry. The committed value is immediately queryable |
-| 5 | A late +10 preview arrives | Its draft key fails validation. It cannot replace revision 42 |
-| 6 | The final preview completes before the histogram | The AI can inspect revision 42 without waiting for counts |
-| 7 | The overlay delay expires | Only the view changes. The graded preview remains valid |
-| 8 | The AI queries revision 42 and issues undo against it | Revision 43 restores the prior document values |
-
-A palette command setting +25 directly skips the drag. It follows the same validation, history, render and event paths.
-
-## 10. Rust boundaries and migration
-
-Start with modules inside `opencr-core`. Keep the model and transition logic independent of GPUI and wgpu. Use Rust enums for closed command, event, target and job-state variants. Use distinct ID types so a job ID cannot be passed as a mask ID. Share large immutable inputs by reference. Keep mutable task handles and device resources inside their owning adapters.
-
-| Boundary | Responsibility |
+| Form | Semantics |
 | --- | --- |
-| Model | Validated document values, selections, adjustments and coordinate transforms |
-| Session | Apply typed operations, answer queries, own transactions and emit changes |
-| Planner and scheduler | Derive work from changes and demand, track keys, dispatch jobs and return results |
-| Engine | Evaluate image operations on CPU or GPU and produce typed outputs |
-| Adapters | Translate Luma gestures, palette actions and external requests into the same contracts |
+| Single edit | Validate and commit in one transition |
+| Interactive edit | Begin captures the starting state. Ordered updates change a draft. Commit installs the final draft once. Cancel restores the committed view |
+| Command batch | Apply bounded, synchronous edits in order to a private draft. Any failure discards the whole batch and identifies the failing command |
 
-Keep the session transition synchronous and independently testable. It returns state changes and work requests. The host runs asynchronous work outside that transition. UI resources stay on the UI thread. External adapters validate permissions and translate versioned messages at the boundary.
+A transaction that changes content creates one history entry and advances the revision once. A cancelled, rejected or unchanged transaction creates none. Draft updates may trigger replaceable work. They never enter history individually. A batch cannot include a save, export or an operation that must wait for a worker.
 
-### Design trade-offs
+### Undo, redo and save points
 
-- **One writer per session.** This gives competing clients a deterministic order. It requires keeping pixel loops, file I/O and GPU waits outside the transition.
-- **Explicit dependencies.** A new processing stage must declare its inputs and affected outputs. That extra work makes ordering reviewable and testable without tracing callbacks across panels.
-- **Shared semantics, separate backends.** RAW and JPEG can retain their existing execution strategies. A common output specification and reference tests constrain differences in image coordinates, tone order and precision.
+Keep a linear history per document. An entry records a label, originating client, change set and references to the before and after content. Share unchanged data across snapshots. Bound retained history by memory and keep the save point's identity even if its snapshot is evicted.
 
-### Adoption order
+- **Undo** moves the cursor back and restores the preceding content. **Redo** moves it forward and restores the recorded result. Neither re-executes the original command or its external side effects.
+- Both advance the revision and reconcile dependent work and tool targets through the ordinary transition path. A fresh edit after Undo discards the redo branch.
+- History is shared. Undo targets the most recent committed entry, even if another client made it. Expose the next entry's label, ID and author. Require the revision the caller inspected so a competing edit cannot silently change what it undoes.
+- Keep selection, active tools, view state, operation status and cached results outside document history. Undo cannot recall a file already written.
+- A successful save marks the **node actually written** as the save point. If the user edits during the save, the newer node remains modified. Undo back to the saved node makes the document clean, even though its revision is higher. Serialize saves to the same destination. A failed save leaves the previous save point intact.
 
-1. **Extract adjustment targeting.** Route brightness, contrast and resets through an explicit target. Preserve the target across layout changes. Verify the same edit headlessly and through Luma.
-2. **Move mask operations and gestures.** Introduce stable IDs, draft ownership, commit, cancel and undo. Keep existing gradient math and controls.
-3. **Unify output requests.** Move render decisions out of setters. Adapt the existing JPEG worker, RAW renderer, histogram and original thumbnail to versioned requests. Separate overlay composition from graded pixels.
-4. **Expose queries and subscriptions.** Add a command palette as a second client. Drive the same scenarios through a headless automation test before selecting a transport.
+## 5. Immediate and asynchronous work
 
-Each step replaces one existing write path. Avoid maintaining a second mutable copy of the same settings during migration.
+A **command** asks the application to do something. An **operation** is work a client can inspect, await or cancel. A **job** is one internal execution attempt. An operation can need several jobs, two operations can share a job, and a cache hit may need none.
 
-### Verification and diagnostics
+| Command response | What the caller can rely on |
+| --- | --- |
+| `Applied(receipt)` | The change is readable now. The receipt gives the sequence, revision, created IDs and any follow-up work |
+| `Accepted(operation_id)` | The operation is registered. Its eventual outcome tells the caller whether it succeeded |
+| `Rejected(reason)` | The command changed nothing. The reason identifies the failed precondition |
 
-- Replay a fixed command sequence through UI and headless clients. Compare document values, target, history and output keys.
-- Use a fake clock and controllable workers to reverse completion order, interrupt a gesture, reopen the same file, cancel during decode and overflow a subscription.
-- Test zero, partial, full and inverted coverage on JPEG and RAW. Include rotated non-square crops, zoom, comparison, global Levels and a hidden overlay.
-- Verify that an overlay change schedules no histogram work and never exposes an ungraded frame. Verify that rendering completes with no subscribers.
-- Trace command ID, job ID, source, revision, output key, queue time, execution time and publication decision. Measure input-to-preview latency, discarded work and peak in-flight memory before tuning concurrency.
+Committing a crop is immediate even when updating the preview is expensive. The receipt identifies the committed revision. A client that needs the preview waits separately for that version.
+
+The session uses the change set and current demand to determine which results it needs. A planner maps those requirements to dependencies. The scheduler decides when to run each job. A consumer can request the latest result or pin a specific version. Identical inputs can reuse work across revisions, but publication always checks the requesting session, version and request ID.
+
+### Choose a completion rule for each kind of work
+
+| Work | What the worker receives | What happens on completion |
+| --- | --- | --- |
+| Derived result, such as a preview | Immutable inputs and a result key | Publish only to consumers still requesting those inputs. Failure leaves the edit intact |
+| Computed edit, such as an automatic crop | Snapshot, targets and expected revision | Return a proposed change. The session rechecks authority, revision, targets and writer availability, then commits once or reports a conflict |
+| Save or export | Pinned committed snapshot and authorized destination | Report the version written. Later edits do not change the operation's input |
+| Open | Authorized source and open request ID | Install a session only if the request is still current. A superseded open cannot replace a newer one |
+
+Long-running work holds no document write transaction. The worker cannot commit an edit or append to history. If its proposal is stale, the caller may request a new computation against a fresh snapshot.
+
+### Execution and cancellation
+
+An operation starts queued, may run, and ends once with `Succeeded`, `Failed`, `Cancelled`, `Superseded` or `Conflict`. Record the outcome before announcing it. Include a result handle or a structured reason and whether retrying is appropriate.
+
+- Prioritize interactive work and bound concurrency and queue size. Keep one running and one replaceable pending update per interactive result. Preserve ordered input samples and commits. Reserve capacity for background work to make progress.
+- Track each consumer with a request ID. Cancelling one request releases its demand. Shared jobs continue until their last consumer leaves. A retry gets a fresh attempt ID. Ignore late successes and failures from obsolete attempts.
+- During a drag, allow progressively newer results from the same draft. Label any lag behind the requested update. Commit and cancel invalidate that draft immediately. A caller requesting an exact version gets that version or an explicit terminal outcome.
+- Cancel queued work immediately. Running work may enter `Cancelling` until a safe stopping point. Once an external write can no longer be stopped, return `TooLate` and report its actual outcome. Retain resources until physical work finishes.
+- Closing a session resolves drafts and unsaved changes explicitly, rejects new edits and cancels replaceable work. Wait for outstanding writes to settle before closing. Ignore messages addressed to a closed session.
+
+## 6. Scripting and remote control
+
+Expose the same image editor API to every adapter. Desktop actions, scripts and remote calls resolve to the same typed operations. A client can discover what is possible, inspect what is true, request a change and wait for a specific outcome.
+
+| API | Contract |
+| --- | --- |
+| `describe` | Discover stable command names, argument and result schemas, units, permissions, execution mode and history policy |
+| `query` | Read a consistent snapshot, object, history entry or operation. A read starts no work |
+| `can_execute` | Evaluate the command's guards for this caller and return availability or a reason. Execution checks again |
+| `execute` | Submit one command or atomic batch with a client command ID, explicit scope and applicable version checks |
+| `observe` | Atomically return a snapshot and a filtered subscription beginning after its sequence |
+| `wait` | Await an operation, exact result or state predicate with a deadline |
+
+### A script without a window
+
+This pseudocode straightens and crops an image as one undoable edit, then exports the committed result. The script works directly on the document without activating the desktop crop tool.
+
+```python
+doc = await app.open(source_handle).result()
+before = doc.query()
+
+edit = doc.batch(
+    label="Straighten and crop",
+    expected_revision=before.revision,
+    commands=[straighten(degrees=1.5), crop_to_aspect(4, 5)],
+)
+
+export = doc.export(destination_handle, expected_revision=edit.revision)
+written = await export.result(timeout=30)
+assert written.revision == edit.revision
+
+undo = doc.undo(expected_revision=edit.revision)
+doc.redo(expected_revision=undo.revision)
+```
+
+The binding maps rejections and unsuccessful outcomes to typed errors. If another client commits before export starts, the export request fails its revision check. If the edit arrives after export starts, the export completes against its pinned snapshot and the later Undo requires a fresh decision.
+
+### The same Undo over a remote connection
+
+An illustrative request for a session at revision 42 uses a versioned envelope. The host supplies the authenticated client identity.
+
+```json
+{
+  "version": 1,
+  "command_id": "c-103",
+  "session_id": "s-8",
+  "expected_revision": 42,
+  "command": "history.undo",
+  "args": {}
+}
+```
+
+```json
+{
+  "command_id": "c-103",
+  "status": "applied",
+  "session_id": "s-8",
+  "revision": 43,
+  "sequence": 108,
+  "history_node": "h-7"
+}
+```
+
+- **Authority.** The host grants access to sessions, contexts, commands and resources. Check permissions for reads, events and writes. Use authorized handles for external resources. An identifier alone grants no access.
+- **Retries.** Within the advertised retry window, look up a command by client, session and command ID after checking access and before checking the live revision. The same payload returns its original receipt or operation ID. Different arguments under that ID fail. A lost reply cannot cause a second Undo. After expiry, inspect state before submitting a new command.
+- **Disconnects.** Prefer bounded batches for scripts. Interactive remote drafts require a renewable lease. Disconnect or lease expiry cancels the draft and releases the writer. Accepted saves and exports remain queryable by their owner after reconnect.
+
+### Waiting and event delivery
+
+Each transition publishes one ordered set of events with its sequence and relevant command, transaction or operation IDs. Events carry changed IDs and result handles. Clients can fetch details from state.
+
+Implement a wait by checking the snapshot and registering interest atomically. Already satisfied conditions return immediately, including operations that finished before their receipt arrived. Stop waiting on a terminal failure, superseded version, session close or deadline. A timeout ends the wait. Cancelling the operation requires a separate command.
+
+Bound each subscriber's queue. Combine replaceable progress and draft updates. If an ordered change would be lost, signal `ResyncRequired`. Obtain a fresh snapshot and subscription together, then recheck outstanding operation IDs. Slow subscribers cannot stall the application.
+
+## 7. Two clients and a late result
+
+The image document starts at saved history node H7, revision 10. The remote client requests an automatic crop while the desktop user continues working.
+
+| Input | Committed state | Observable outcome |
+| --- | --- | --- |
+| Remote requests an automatic crop at revision 10 | H7, rev 10, clean | Operation A accepted. No writer held |
+| Desktop user drags a crop handle through ten updates | H7, rev 10, clean | One draft. A competing write gets `EditInProgress` |
+| Desktop commits | H8, rev 11, modified | One undo entry. Dependent work may still be pending |
+| Desktop undoes at revision 11 | H7, rev 12, clean | H8 is available for Redo |
+| A returns a proposal based on revision 10 | H7, rev 12, clean | A ends in `Conflict`. History and Redo remain intact |
+| Remote reads the new state and requests Redo at revision 12 | H8, rev 13, modified | The manual crop is restored once |
+
+History node identity answers whether the content matches the save point. The revision answers whether the caller's assumptions have survived intervening edits. They serve different purposes even when the values look identical.
+
+## 8. Implementation and verification
+
+Start with Rust modules in `opencr-core`. Keep the model, transition logic and command definitions independent of GPUI, executors, scripting languages and wire formats. Use distinct ID types and enums for state variants. Keep platform resources and task handles in adapters.
+
+1. **Establish state and commands.** Move one existing edit behind a headless session. Route its Luma action and a test client through the same descriptor, guards and transition. Remove the previous write path.
+2. **Add transactions and tools.** Implement drafts, tool suspension, batches, history and save points. Derive enabled actions from snapshots.
+3. **Connect the runtime.** Add effect dispatch, operation tracking, cancellation, version checks and observable results. Run the example above with controlled worker completions.
+4. **Exercise independent clients.** Run the same workflow through a script and a remote adapter. Test discovery, access checks, lost replies, reconnects and subscription overflow before committing to a transport.
+
+Use a fake clock and deterministic workers to test transition sequences without a window. Verify that a rejected batch leaves no partial edit, a lost capture releases the writer, a save during editing marks the correct node, and a late failure cannot replace a newer success. Repeat with zero subscribers. Compare snapshots, history and operation outcomes across clients.
+
+Keep three records separate. A **command journal** records caller intent for diagnostics or replay. **History** holds restorable document content. An **execution trace** links command, operation and job IDs to queue time, execution time and the decision to accept or discard a result.
