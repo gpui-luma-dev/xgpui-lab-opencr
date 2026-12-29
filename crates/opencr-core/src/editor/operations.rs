@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 // Keep two slots for the desktop's histogram and preview under background load.
 const MAX_PENDING: usize = 64;
-const MAX_BACKGROUND: usize = MAX_PENDING - 2;
+pub(super) const MAX_BACKGROUND: usize = MAX_PENDING - 2;
 const RETAINED: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

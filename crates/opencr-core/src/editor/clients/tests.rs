@@ -34,6 +34,7 @@ fn script_and_remote_share_commands_and_history_without_observers() {
     let mut results = Vec::new();
     for script in [true, false] {
         let mut host = Host::default();
+        let exports = host.register_worker(Worker::Export);
         let key = host.connect(A, full());
         let mut client = host.client(key).unwrap();
         let mut states = vec![];
@@ -51,7 +52,8 @@ fn script_and_remote_share_commands_and_history_without_observers() {
             output = receipt.operation;
         }
         let id = output.unwrap();
-        let job = host.transition(|s| s.dispatch(id)).unwrap();
+        let job = exports.try_recv().unwrap();
+        assert_eq!(host.session().operation(id).unwrap().input, job.input);
         assert_eq!(job.input.document, states[1].committed);
         assert!(host.transition(|s| s.begin_write(job.attempt)));
         let outcome = host.transition(|s| s.complete(job.attempt, Completion::Written));
@@ -102,6 +104,7 @@ fn access_precedes_replay_and_disconnect_does_not_lose_an_undo_receipt() {
 #[test]
 fn discovery_and_availability_respect_resource_grants_and_batch_validation() {
     let mut host = Host::default();
+    let _exports = host.register_worker(Worker::Export);
     let a = host.connect(A, full());
     let b = host.connect(B, Grants { edit: false, destinations: vec![FILE] });
     let mut client = host.client(a).unwrap();
@@ -170,6 +173,7 @@ fn renewable_lease_disconnect_and_late_timers_release_only_the_current_writer() 
 fn accepted_files_survive_disconnect_and_retries_return_the_pinned_operation() {
     for action in [Action::Export(FILE), Action::Save(FILE)] {
         let mut host = Host::default();
+        let writes = host.register_worker(action.descriptor().worker.unwrap());
         let a = host.connect(A, full());
         let b = host.connect(B, full());
         let mut owner = host.client(a).unwrap();
@@ -179,7 +183,7 @@ fn accepted_files_survive_disconnect_and_retries_return_the_pinned_operation() {
         let op = receipt.operation.unwrap();
         host.disconnect(a);
         host.client(b).unwrap().run(set(42)).unwrap();
-        let job = host.transition(|s| s.dispatch(op)).unwrap();
+        let job = writes.try_recv().unwrap();
         assert_eq!(job.input.document.levels.basic().brightness, 12);
         assert!(host.transition(|s| s.begin_write(job.attempt)));
         host.transition(|s| s.complete(job.attempt, Completion::Written));
@@ -223,14 +227,15 @@ fn slow_subscribers_resync_and_waiters_do_not_miss_commits() {
 #[test]
 fn operation_events_coalesce_progress_and_timeout_leaves_work_running() {
     let mut host = Host::default();
+    let compute = host.register_worker(Worker::ComputeEdit);
     let a = host.connect(A, full());
     let mut client = host.client(a).unwrap();
     let id = client.run(Action::ComputeEdit).unwrap().operation.unwrap();
     let watch = client.observe(Filter::Operation(id)).unwrap();
-    assert_eq!(watch.operation.unwrap().status, Status::Queued);
+    assert_eq!(watch.operation.unwrap().status, Status::Running);
     let expired = client.wait(WaitFor::Operation(id), LEASE).unwrap();
     let pending = client.wait(WaitFor::Operation(id), LEASE * 2).unwrap();
-    let job = host.transition(|s| s.dispatch(id)).unwrap();
+    let job = compute.try_recv().unwrap();
     for value in 1..=90 {
         host.transition(|s| s.progress(job.attempt, value));
     }
@@ -331,6 +336,8 @@ fn redacting_another_clients_draft_keeps_history_and_edits_blocked() {
 #[test]
 fn cancellation_replays_after_operation_eviction_and_rechecks_destination_access() {
     let mut host = Host::default();
+    let compute = host.register_worker(Worker::ComputeEdit);
+    let _exports = host.register_worker(Worker::Export);
     let a = host.connect(A, full());
     let b = host.connect(B, full());
     let mut client = host.client(a).unwrap();
@@ -344,6 +351,7 @@ fn cancellation_replays_after_operation_eviction_and_rechecks_destination_access
     for _ in 0..128 {
         let mut other = host.client(b).unwrap();
         let op = other.run(Action::ComputeEdit).unwrap().operation.unwrap();
+        compute.try_recv().unwrap();
         other.run(Action::CancelOperation(op)).unwrap();
     }
     assert!(host.session().operation(export).is_none());
@@ -356,4 +364,73 @@ fn cancellation_replays_after_operation_eviction_and_rechecks_destination_access
     assert_eq!(client.execute(stop_export.clone()), Err(Error::Denied));
     let restored = host.connect(A, full());
     assert_eq!(host.client(restored).unwrap().execute(stop_export), Ok(stopped));
+}
+
+#[test]
+fn unconfigured_host_never_advertises_or_queues_background_commands() {
+    let mut host = Host::default();
+    let key = host.connect(A, full());
+    let mut client = host.client(key).unwrap();
+    let before = client.query();
+    assert!(!client.describe().iter().any(|d| d.asynchronous));
+    for (i, (action, kind)) in [
+        (Action::ComputeEdit, Worker::ComputeEdit),
+        (Action::Save(FILE), Worker::Save),
+        (Action::Export(FILE), Worker::Export),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = before.command(CommandId(2 * i as u64 + 1), action.clone());
+        let error = Error::WorkerUnavailable(kind);
+        assert_eq!(client.can_execute(&request), Err(error));
+        assert_eq!(client.execute(request.clone()), Err(error));
+        assert_eq!(client.execute(request), Err(error));
+        assert_eq!(client.run(action), Err(error));
+    }
+    assert_eq!(client.run(Action::Save(Destination(13))), Err(Error::Denied));
+    assert_eq!(client.query(), before);
+}
+
+#[test]
+fn worker_registration_routes_once_and_replay_survives_shutdown() {
+    let mut host = Host::default();
+    let jobs = host.register_worker(Worker::ComputeEdit);
+    let key = host.connect(A, full());
+    let mut client = host.client(key).unwrap();
+    let commands = client.describe();
+    assert!(commands.contains(&Action::ComputeEdit.descriptor()));
+    assert!(!commands.contains(&Action::Save(FILE).descriptor()));
+    assert_eq!(client.run(Action::Export(FILE)), Err(Error::WorkerUnavailable(Worker::Export)));
+    let request = client.query().command(CommandId(2), Action::ComputeEdit);
+    let receipt = client.execute(request.clone()).unwrap();
+    assert_eq!(client.execute(request.clone()), Ok(receipt));
+    let job = jobs.try_recv().unwrap();
+    assert_eq!(job.work, Work::ComputeEdit);
+    assert!(jobs.is_empty());
+    drop(jobs);
+    let proposed = Completion::Proposed(Edit::Set(Field::Brightness, 17));
+    assert_eq!(host.transition(|s| s.complete(job.attempt, proposed)), Some(Outcome::Succeeded { revision: 1 }));
+    let mut client = host.client(key).unwrap();
+    assert_eq!(client.query().snapshot.basic().brightness, 17);
+    assert!(!client.describe().contains(&Action::ComputeEdit.descriptor()));
+    assert_eq!(client.execute(request), Ok(receipt));
+    assert_eq!(client.run(Action::ComputeEdit), Err(Error::WorkerUnavailable(Worker::ComputeEdit)));
+}
+
+#[test]
+fn saturated_worker_queue_rejects_without_creating_an_operation() {
+    let mut host = Host::default();
+    let jobs = host.register_worker(Worker::ComputeEdit);
+    let key = host.connect(A, full());
+    let mut client = host.client(key).unwrap();
+    for _ in 0..operations::MAX_BACKGROUND {
+        let id = client.run(Action::ComputeEdit).unwrap().operation.unwrap();
+        client.run(Action::CancelOperation(id)).unwrap();
+    }
+    let before = client.query();
+    assert_eq!(client.run(Action::ComputeEdit), Err(Error::Operation(operations::Error::QueueFull)));
+    assert_eq!(client.query(), before);
+    jobs.try_recv().unwrap();
+    assert!(client.run(Action::ComputeEdit).is_ok());
 }

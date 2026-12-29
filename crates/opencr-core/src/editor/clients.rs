@@ -82,6 +82,7 @@ pub enum Error {
     Denied,
     WrongSession,
     UnsupportedVersion,
+    WorkerUnavailable(Worker),
     IdReused,
     EmptyBatch,
     RetryExpired,
@@ -126,7 +127,16 @@ struct Lease {
     deadline: Duration,
 }
 
+/// Background command implementations supplied by the embedding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Worker {
+    ComputeEdit,
+    Save,
+    Export,
+}
+
 pub struct Host {
+    workers: BTreeMap<Worker, async_channel::Sender<operations::Job>>,
     id: SessionId,
     session: Session,
     sequence: u64,
@@ -141,6 +151,7 @@ impl Default for Host {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            workers: BTreeMap::new(),
             id: SessionId(NEXT.fetch_add(1, Ordering::Relaxed)),
             session: Session::default(),
             sequence: 0,
@@ -154,6 +165,20 @@ impl Default for Host {
 }
 
 impl Host {
+    /// Register a bounded, nonblocking route to a worker. Clone the receiver
+    /// for a pool. Drain accepted jobs before shutdown and return completions
+    /// through transition. Dropping all receivers disables new requests.
+    #[must_use]
+    pub fn register_worker(&mut self, worker: Worker) -> async_channel::Receiver<operations::Job> {
+        let (tx, rx) = async_channel::bounded(operations::MAX_BACKGROUND);
+        self.workers.insert(worker, tx);
+        rx
+    }
+
+    fn worker(&self, kind: Worker) -> Result<&async_channel::Sender<operations::Job>, Error> {
+        self.workers.get(&kind).filter(|tx| !tx.is_closed()).ok_or(Error::WorkerUnavailable(kind))
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }

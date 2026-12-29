@@ -2,7 +2,7 @@
 use super::*;
 use opencr_core::editor::{
     ContextId, Edit, Entry, Field, Rejection, Snapshot, Target,
-    clients::{Action, ClientId, CommandId, Grants, Host, WaitFor},
+    clients::{Action, ClientId, CommandId, Error, Grants, Host, WaitFor, Worker},
     operations::{Completion, Destination, Input, Job, OperationId, Outcome, Status, Work},
 };
 use std::time::Duration;
@@ -94,6 +94,8 @@ enum Driver {
 
 fn headless(driver: Driver) -> Trace {
     let mut host = Host::default();
+    let saves = host.register_worker(Worker::Save);
+    let computations = host.register_worker(Worker::ComputeEdit);
     let key = host.connect(ClientId(7), Grants { edit: true, destinations: vec![FILE] });
     let mut trace = Trace::default();
     let mut next = 0;
@@ -111,9 +113,9 @@ fn headless(driver: Driver) -> Trace {
     };
     let edit = |edit| Action::Batch { target: Target::Photo, edits: vec![edit] };
     submit(&mut host, edit(Edit::Set(Field::Brightness, 50)));
-    let [save, compute] = [Action::Save(FILE), Action::ComputeEdit].map(|action| {
+    let [save, compute] = [(Action::Save(FILE), saves), (Action::ComputeEdit, computations)].map(|(action, jobs)| {
         let id = submit(&mut host, action).operation.unwrap();
-        (id, host.transition(|s| s.dispatch(id)).unwrap())
+        (id, jobs.try_recv().unwrap())
     });
     let owner = host.client(key).unwrap().operation(save.0).unwrap().owner;
     assert_ne!(owner, DESKTOP);
@@ -176,4 +178,22 @@ fn desktop_script_and_remote_agree_on_edits_history_and_operation_outcomes() {
     for driver in [Driver::Script, Driver::Remote] {
         assert_eq!(headless(driver), expected, "{driver:?}");
     }
+}
+
+#[test]
+fn viewport_clients_cannot_queue_unimplemented_background_commands() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    viewport.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            let key = host.connect(ClientId(9), Grants { edit: true, destinations: vec![FILE] });
+            let mut client = host.client(key).unwrap();
+            assert!(!client.describe().iter().any(|d| d.asynchronous));
+            assert_eq!(client.run(Action::Save(FILE)), Err(Error::WorkerUnavailable(Worker::Save)));
+            assert_eq!(client.run(Action::Export(FILE)), Err(Error::WorkerUnavailable(Worker::Export)));
+            assert_eq!(client.run(Action::ComputeEdit), Err(Error::WorkerUnavailable(Worker::ComputeEdit)));
+        })
+        .unwrap();
+    });
 }

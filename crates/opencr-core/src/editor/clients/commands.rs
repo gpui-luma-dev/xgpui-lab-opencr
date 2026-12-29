@@ -23,6 +23,7 @@ pub struct Descriptor {
     pub permission: Permission,
     pub history: HistoryPolicy,
     pub asynchronous: bool,
+    pub worker: Option<Worker>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,33 +51,40 @@ const fn descriptor(
     permission: Permission,
     history: HistoryPolicy,
     result: &'static str,
-    asynchronous: bool,
+    worker: Option<Worker>,
 ) -> Descriptor {
-    Descriptor { name, arguments, permission, history, result, asynchronous }
+    Descriptor { name, arguments, permission, history, result, asynchronous: worker.is_some(), worker }
 }
 
-const SELECT: Descriptor = descriptor("target.select", "target", Write, HistoryPolicy::None, "receipt", false);
+const SELECT: Descriptor = descriptor("target.select", "target", Write, HistoryPolicy::None, "receipt", None);
 const BATCH: Descriptor = descriptor(
     "basic.batch",
     "target, edits[1..256] (set field -100..100 %, reset brightness or contrast)",
     Write,
     Record,
     "receipt",
-    false,
+    None,
 );
-const UNDO: Descriptor = descriptor("history.undo", "", Write, Traverse, "receipt", false);
-const REDO: Descriptor = descriptor("history.redo", "", Write, Traverse, "receipt", false);
-const BEGIN: Descriptor = descriptor("draft.begin", "target, field", Write, HistoryPolicy::None, "transaction", false);
+const UNDO: Descriptor = descriptor("history.undo", "", Write, Traverse, "receipt", None);
+const REDO: Descriptor = descriptor("history.redo", "", Write, Traverse, "receipt", None);
+const BEGIN: Descriptor = descriptor("draft.begin", "target, field", Write, HistoryPolicy::None, "transaction", None);
 const UPDATE: Descriptor =
-    descriptor("draft.update", "transaction, value -100..100 %", Write, HistoryPolicy::None, "receipt", false);
-const RENEW: Descriptor = descriptor("draft.renew", "transaction", Write, HistoryPolicy::None, "receipt", false);
-const COMMIT: Descriptor = descriptor("draft.commit", "transaction", Write, Record, "receipt", false);
-const CANCEL: Descriptor = descriptor("draft.cancel", "transaction", Write, HistoryPolicy::None, "receipt", false);
-const COMPUTE: Descriptor = descriptor("basic.compute", "", Write, Proposal, "operation", true);
-const SAVE: Descriptor =
-    descriptor("document.save", "destination", EditAndDestination, HistoryPolicy::None, "operation", true);
-const EXPORT: Descriptor = descriptor("document.export", "destination", File, HistoryPolicy::None, "operation", true);
-const STOP: Descriptor = descriptor("operation.cancel", "operation", Owner, HistoryPolicy::None, "receipt", false);
+    descriptor("draft.update", "transaction, value -100..100 %", Write, HistoryPolicy::None, "receipt", None);
+const RENEW: Descriptor = descriptor("draft.renew", "transaction", Write, HistoryPolicy::None, "receipt", None);
+const COMMIT: Descriptor = descriptor("draft.commit", "transaction", Write, Record, "receipt", None);
+const CANCEL: Descriptor = descriptor("draft.cancel", "transaction", Write, HistoryPolicy::None, "receipt", None);
+const COMPUTE: Descriptor = descriptor("basic.compute", "", Write, Proposal, "operation", Some(Worker::ComputeEdit));
+const SAVE: Descriptor = descriptor(
+    "document.save",
+    "destination",
+    EditAndDestination,
+    HistoryPolicy::None,
+    "operation",
+    Some(Worker::Save),
+);
+const EXPORT: Descriptor =
+    descriptor("document.export", "destination", File, HistoryPolicy::None, "operation", Some(Worker::Export));
+const STOP: Descriptor = descriptor("operation.cancel", "operation", Owner, HistoryPolicy::None, "receipt", None);
 
 impl Action {
     pub fn descriptor(&self) -> Descriptor {
@@ -132,6 +140,7 @@ impl Client<'_> {
         [SELECT, BATCH, UNDO, REDO, BEGIN, UPDATE, RENEW, COMMIT, CANCEL, COMPUTE, SAVE, EXPORT, STOP]
             .into_iter()
             .filter(|d| self.account().grants.allows(d.permission))
+            .filter(|d| d.worker.is_none_or(|kind| self.host.worker(kind).is_ok()))
             .collect()
     }
 
@@ -223,7 +232,13 @@ impl Client<'_> {
                 }
             }
             Action::CancelOperation(id) => session.can_cancel_operation(self.context, *id)?,
-            action => session.can_request(self.context, action.work().expect("operation command"))?,
+            action => {
+                let kind = action.descriptor().worker.expect("operation command");
+                if self.host.worker(kind)?.is_full() {
+                    return Err(operations::Error::QueueFull.into());
+                }
+                session.can_request(self.context, action.work().expect("operation command"))?;
+            }
         }
         Ok(())
     }
@@ -251,6 +266,7 @@ impl Client<'_> {
 
     fn apply(&mut self, request: &Envelope) -> Result<Receipt, Error> {
         let owner = self.context;
+        let worker = request.action.descriptor().worker.map(|kind| self.host.worker(kind).cloned()).transpose()?;
         let mut transaction = None;
         let mut operation = None;
         self.host.change(Some((owner, request.id)), |s| -> Result<(), Error> {
@@ -271,7 +287,15 @@ impl Client<'_> {
                 Action::Commit(id) => s.commit(owner, *id)?,
                 Action::Cancel(id) => s.cancel(owner, *id)?,
                 Action::CancelOperation(id) => s.cancel_operation(owner, *id)?,
-                action => operation = Some(s.request(owner, action.work().expect("operation command"))?),
+                action => {
+                    let id = s.request(owner, action.work().expect("operation command"))?;
+                    let job = s.dispatch(id).expect("newly queued operation");
+                    // The receiver can close between validation and handoff.
+                    if worker.expect("validated worker").try_send(job).is_err() {
+                        s.complete(job.attempt, operations::Completion::Failed(operations::Failure::Dispatch));
+                    }
+                    operation = Some(id);
+                }
             }
             Ok(())
         })?;
