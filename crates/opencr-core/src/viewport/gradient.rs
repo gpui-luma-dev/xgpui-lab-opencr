@@ -1,11 +1,16 @@
-//! Transient editing state stays separate from the photo's linear mask.
+//! Transient editing state stays separate from the photo's gradient mask.
+use std::time::Duration;
 use super::*;
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
+
+const OVERLAY_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Editor {
     active: bool,
     overlay: bool,
+    /// A pending restore temporarily suppresses the user's overlay choice.
+    restore: Option<Task<()>>,
     drag: Option<Drag>,
 }
 
@@ -22,7 +27,7 @@ impl Viewport {
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.gradient.active != active || (!active && self.gradient.overlay) {
             self.drag = None;
-            self.gradient = Editor { active, overlay: active, drag: None };
+            self.gradient = Editor { active, overlay: active, ..Default::default() };
             self.render_frame(cx);
             cx.notify();
         }
@@ -30,16 +35,36 @@ impl Viewport {
 
     /// The overlay is display-only and can be toggled independently of the handles.
     pub fn gradient_overlay_visible(&self) -> bool {
-        self.gradient.overlay && self.adjust.gradient_mask.is_some() && !self.show_original
+        self.gradient.overlay
+            && self.gradient.restore.is_none()
+            && self.adjust.gradient_mask.is_some()
+            && !self.show_original
     }
 
-    /// Called before rendering a tone change, without submitting another frame.
-    pub(super) fn hide_gradient_overlay(&mut self) {
-        self.gradient.overlay = false;
+    /// Each adjustment replaces the timer. Dropping the editor cancels it too.
+    pub(super) fn pause_gradient_overlay(&mut self, cx: &mut Context<Self>) {
+        if !self.gradient.overlay {
+            return;
+        }
+        if !self.editing_gradient() {
+            self.gradient.overlay = false;
+            return;
+        }
+        let delay = cx.background_executor().timer(OVERLAY_DELAY);
+        self.gradient.restore = Some(cx.spawn(async move |this, cx| {
+            delay.await;
+            let _ = this.update(cx, |this, cx| {
+                this.gradient.restore = None;
+                this.render_frame(cx);
+                cx.notify();
+            });
+        }));
     }
 
     pub fn set_gradient_overlay(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.gradient.overlay != visible && self.adjust.gradient_mask.is_some() {
+        if self.adjust.gradient_mask.is_some() && (self.gradient.overlay != visible || self.gradient.restore.is_some())
+        {
+            self.gradient.restore = None;
             self.gradient.overlay = visible;
             self.render_frame(cx);
             cx.notify();

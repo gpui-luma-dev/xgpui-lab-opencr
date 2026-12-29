@@ -1056,3 +1056,35 @@ fn gradient_overlay_hides_on_exposure_and_global_adjustments() {
         }
     }
 }
+
+#[test]
+fn gradient_overlay_returns_only_after_the_last_adjustment() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let adjust = |cx: &mut VisualTestContext, id| {
+        let slider = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let wait = |cx: &mut VisualTestContext, ms| {
+        app.executor().advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    adjust(&mut cx, "mask-exposure");
+    wait(&mut cx, 300);
+    adjust(&mut cx, "basic-brightness");
+    wait(&mut cx, 300);
+    assert!(cx.debug_bounds("mask-show").is_some(), "the latest change restarts the delay");
+    wait(&mut cx, 250);
+    assert!(cx.debug_bounds("mask-hide").is_some(), "the overlay should return");
+    click(&mut cx, "mask-hide");
+    adjust(&mut cx, "contrast");
+    wait(&mut cx, 600);
+    assert!(cx.debug_bounds("mask-show").is_some(), "respect manual hide");
+    click(&mut cx, "mask-show");
+    adjust(&mut cx, "basic-whites");
+    click(&mut cx, "mask-done");
+    wait(&mut cx, 600);
+    assert!(cx.debug_bounds("mask-show").is_some(), "Done cancels restoration");
+}
