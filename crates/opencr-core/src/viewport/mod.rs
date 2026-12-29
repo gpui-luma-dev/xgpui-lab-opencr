@@ -532,6 +532,7 @@ impl Viewport {
                     Ok(()) => {
                         this.render_frame(cx);
                         this.request_histogram(cx);
+                        this.request_original(cx);
                     }
                     Err(error) => {
                         log::error!("opening {name}: {error:#}");
