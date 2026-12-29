@@ -6,8 +6,11 @@ fn levels_preserves_one_pixel_detail_on_a_retina_viewport() {
     let mut levels = Levels::default();
     levels.move_to(crate::engine::levels::Handle::Shadows, 0.32);
     let request = Request {
+        mask: None,
+        preview: false,
         levels,
         grayscale: true,
+        clipping: false,
         photo: gpui::ImageId(1),
         camera: Camera { center: [2048., 2.], zoom: 1. },
         extent: [4096, 4],
@@ -78,8 +81,11 @@ fn jpeg_stripes_follow_selected_tones_and_camera_without_marking_the_surround() 
     zones.toggle(4);
     zones.toggle(6);
     let mut request = Request {
+        mask: None,
+        preview: false,
         levels: Levels::default(),
         grayscale: true,
+        clipping: false,
         photo: gpui::ImageId(1),
         camera: Camera { center: [18.0, 6.0], zoom: 1.0 },
         extent: [60, 12],
@@ -111,8 +117,11 @@ fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
     let mut levels = Levels::default();
     levels.move_to(crate::engine::levels::Handle::Black, 0.1);
     let original = Request {
+        mask: None,
+        preview: false,
         levels,
         grayscale: true,
+        clipping: false,
         photo: gpui::ImageId(1),
         camera: Camera { center: [20., 10.], zoom: 1. },
         extent: [40, 20],
@@ -132,4 +141,151 @@ fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
     ] {
         assert!(!next.same_samples(original) && !next.can_display(original));
     }
+}
+
+#[test]
+fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
+    use crate::engine::levels::Handle;
+    let photo: Vec<u8> = [0, 1, 128, 254, 255].into_iter().flat_map(|v| [v, v, v, 255]).collect();
+    let mut request = Request {
+        mask: None,
+        preview: false,
+        levels: Levels::default(),
+        grayscale: true,
+        clipping: true,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [2.5, 0.5], zoom: 1. },
+        extent: [5, 1],
+        zones: Zones::default(),
+    };
+    request.zones.toggle(0);
+    let mut cache = None;
+    let mips = Mips::default();
+    let render = |req: Request, cache: &mut Option<_>| {
+        req.render(&photo, [5, 1], cache, &mips).pixels().map(|p| p.0).collect::<Vec<_>>()
+    };
+    let blue = [255, 0, 0, 255];
+    let red = [0, 0, 255, 255];
+    assert_eq!(render(request, &mut cache), [blue, [0; 4], [0; 4], [0; 4], red]);
+    request.levels = request
+        .levels
+        .with_basic(crate::engine::levels::BasicAdjustments { brightness: 50, ..Default::default() });
+    let bright = render(request, &mut cache);
+    assert_eq!(bright[3], red, "brightness should clip the near-white sample");
+    assert_ne!(bright[2], red);
+    request.levels = Levels::default();
+    request.levels.move_to(Handle::Black, 0.1);
+    request.levels.move_to(Handle::White, 0.9);
+    let edited = render(request, &mut cache);
+    assert_eq!(edited, [blue, blue, [128, 128, 128, 255], red, red]);
+    let cover = mips.overview(&photo, [5, 1], request);
+    assert_eq!(cover.pixels().map(|p| p.0).collect::<Vec<_>>(), edited);
+    request.extent = [7, 1];
+    let wide = render(request, &mut None);
+    assert_eq!((wide[0], wide[6]), ([0; 4], [0; 4]));
+}
+
+#[test]
+fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
+    use crate::engine::{
+        gradient::{GradientMask, Ramp},
+        histogram::Histogram,
+    };
+    let photo = RgbaImage::from_pixel(1, 4, Rgba([100, 100, 100, 255]));
+    let mut request = Request {
+        mask: Some(GradientMask { exposure: 1., ..Default::default() }),
+        preview: false,
+        levels: Levels::default(),
+        grayscale: true,
+        clipping: false,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [0.5, 2.], zoom: 1. },
+        extent: [1, 4],
+        zones: Zones::default(),
+    };
+    let mut cache = None;
+    let edited = request.render(&photo, [1, 4], &mut cache, &Mips::default());
+    let values: Vec<_> = edited.pixels().map(|p| p[0]).collect();
+    assert_eq!(values[3], 100);
+    assert!(values.windows(2).all(|p| p[0] > p[1]));
+    let counts = Histogram::sample_bgra(&photo, true, 1, Ramp::new(request.mask, [1, 4]));
+    for v in values {
+        assert_eq!(counts.channels[3][v as usize], 1);
+    }
+    request.preview = true;
+    let preview = request.render(&photo, [1, 4], &mut cache, &Mips::default());
+    let top = preview.get_pixel(0, 0);
+    assert!(top[2] > top[1]);
+    assert_eq!(preview.get_pixel(0, 3), edited.get_pixel(0, 3));
+}
+
+#[test]
+fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
+    use crate::engine::gradient::{GradientMask, Shape, Ellipse};
+    let photo = RgbaImage::from_pixel(9, 9, Rgba([100, 100, 100, 255]));
+    let mut request = Request {
+        mask: Some(GradientMask {
+            shape: Shape::Radial(Ellipse::default()),
+            inverted: false,
+            exposure: 1.,
+            ..Default::default()
+        }),
+        preview: false,
+        levels: Levels::default(),
+        grayscale: true,
+        clipping: false,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [4.5, 4.5], zoom: 1. },
+        extent: [9, 9],
+        zones: Zones::default(),
+    };
+    let render = |r: Request| r.render(&photo, [9, 9], &mut None, &Mips::default());
+    let edited = render(request);
+    assert!(edited.get_pixel(4, 4)[0] > 100);
+    assert_eq!(edited.get_pixel(7, 4)[0], 100);
+    request.camera.zoom = 2.;
+    assert!(render(request).get_pixel(7, 4)[0] > 100);
+    request.mask.as_mut().unwrap().invert();
+    let inverted = render(request);
+    assert_eq!(inverted.get_pixel(4, 4)[0], 100);
+    assert!(inverted.get_pixel(0, 0)[0] > 100);
+}
+
+#[test]
+fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
+    use gpui::AppContext;
+    use crate::{
+        engine::{gradient::GradientMask, levels::BasicAdjustments},
+        viewport::{Photo, jpeg::Jpeg},
+    };
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.extent = [8, 8];
+            let pixels = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
+            let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
+            v.camera = Camera { center: [4., 4.], zoom: 1. };
+            v.set_gradient_mask(Some(GradientMask::default()), cx);
+            v.edit_gradient(true, cx);
+            v.set_active_basic(BasicAdjustments { brightness: 50, ..Default::default() }, cx);
+            v.edit_gradient(false, cx);
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        let v = view.read(cx);
+        let frame = v.jpeg_preview.frame.as_ref().unwrap();
+        let bytes = frame.overlay.as_bytes(0).unwrap();
+        let gray = |y: usize| bytes[y * 8 * 4];
+        assert_eq!(gray(7), 100);
+        assert!(gray(0) > gray(4) && gray(4) > gray(7));
+        assert_eq!(frame.overview.as_ref().unwrap().as_bytes(0).unwrap(), bytes);
+        let mut counts = [0; 256];
+        for p in bytes.chunks_exact(4) {
+            counts[p[0] as usize] += 1;
+        }
+        assert_eq!(v.histogram().unwrap().channels[3], counts);
+    });
 }

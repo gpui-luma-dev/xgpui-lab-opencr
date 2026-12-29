@@ -27,6 +27,7 @@ use crate::engine::{
 use crate::theme::LookExt;
 
 mod camera;
+mod gradient;
 mod compare;
 mod histogram;
 mod jpeg;
@@ -65,6 +66,7 @@ pub struct Viewport {
     original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
     levels: crate::engine::levels::Levels,
+    clipping_warnings: bool,
     zone_mask: crate::engine::histogram::Zones,
     jpeg_preview: jpeg_preview::Preview,
     look: Arc<Look>,
@@ -100,6 +102,7 @@ pub struct Viewport {
     crop_drag: Option<CropDrag>,
     /// A drop-down of the sidebar is open, so the keyboard belongs to it.
     menu_open: bool,
+    gradient: gradient::Editor,
     adjust: Adjustments,
     /// Adjustments drawn in place of `adjust` without taking them: a look under the pointer.
     preview: Option<Adjustments>,
@@ -129,6 +132,7 @@ impl Viewport {
             monochrome: false,
             original: Default::default(),
             jpeg: None,
+            clipping_warnings: false,
             zone_mask: Default::default(),
             jpeg_preview: Default::default(),
             levels: Default::default(),
@@ -152,6 +156,7 @@ impl Viewport {
             crop_ratio: None,
             crop_drag: None,
             menu_open: false,
+            gradient: Default::default(),
             adjust: Adjustments::default(),
             preview: None,
             show_original: false,
@@ -199,6 +204,13 @@ impl Viewport {
                 cx.notify();
             }
             return;
+        }
+        // Shape edits keep the overlay. Exposure and other image edits need a clear preview.
+        if adjust.gradient_mask.map(|m| (m.exposure, m.basic))
+            != self.adjust.gradient_mask.map(|m| (m.exposure, m.basic))
+            || adjust != (Adjustments { gradient_mask: adjust.gradient_mask, ..self.adjust })
+        {
+            self.pause_gradient_overlay(cx);
         }
         let orientation = self.adjust.geometry.orientation;
         self.adjust = adjust;
@@ -481,6 +493,12 @@ impl Viewport {
         self
     }
 
+    /// Mark the two endpoint bins of the edited image without changing its pixels.
+    pub fn with_clipping_warnings(mut self) -> Self {
+        self.clipping_warnings = true;
+        self
+    }
+
     fn jpeg_grayscale(&self) -> bool {
         self.shown_adjustments().saturation == -1.0
     }
@@ -521,6 +539,7 @@ impl Viewport {
                     Ok(()) => {
                         this.render_frame(cx);
                         this.request_histogram(cx);
+                        this.request_original(cx);
                     }
                     Err(error) => {
                         log::error!("opening {name}: {error:#}");
@@ -561,6 +580,7 @@ impl Viewport {
             cx.drop_image(previous.image, None);
         }
         self.jpeg_preview.reset_source(cx);
+        self.gradient = Default::default();
         self.jpeg = jpeg;
         self.levels = Default::default();
         self.source = size;
@@ -622,8 +642,10 @@ impl Viewport {
             self.zone_mask
         };
         let levels = self.displayed_levels();
-        self.refresh_jpeg_preview(levels, zones, cx);
+        let clipping = self.clipping_warnings && !self.show_original;
+        self.refresh_jpeg_preview(levels, zones, clipping, cx);
         let adjust = self.drawn_adjustments();
+        let preview_gradient = self.gradient_overlay_visible();
         let split = self.divider().map(|divider| divider.physical(self.scale));
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
             return;
@@ -631,9 +653,11 @@ impl Viewport {
         // The comparison shows the file as it opened, with no mask over it.
         let overlay = self.overlay.filter(|_| !self.show_original);
         let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
+        develop.preview_gradient = preview_gradient;
         develop.set_levels(levels);
         develop.set_split(split);
         develop.set_zone_mask(zones);
+        develop.set_clipping_warnings(clipping);
         develop.set_clear_surround(self.clear_surround);
         match self.presenter.render(develop, &view) {
             Ok(Some(surface)) => {
@@ -673,8 +697,8 @@ impl Viewport {
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(16.0));
-        // The crop editor keeps the whole frame in view.
-        if self.image.is_none() || self.cropping.is_some() {
+        // Keep the photo fixed under the crop and gradient handles.
+        if self.image.is_none() || self.cropping.is_some() || self.editing_gradient() {
             return;
         }
         let factor = (delta.y.as_f32() * 0.004).exp();
@@ -699,6 +723,10 @@ impl Viewport {
             self.press_crop(event.position);
             return;
         }
+        if self.editing_gradient() {
+            self.press_gradient(event.position);
+            return;
+        }
         if event.click_count >= 2
             && let Some(image) = self.image
         {
@@ -718,6 +746,10 @@ impl Viewport {
             self.move_crop(event, cx);
             return;
         }
+        if self.editing_gradient() {
+            self.move_gradient(event, cx);
+            return;
+        }
         let Some(last) = self.drag else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
@@ -732,6 +764,7 @@ impl Viewport {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent) {
+        self.end_gradient_drag();
         self.drag = None;
         self.crop_drag = None;
     }
@@ -758,7 +791,7 @@ impl Render for Viewport {
             .size_full()
             .relative()
             .when(!self.clear_surround, |viewport| viewport.bg(chrome.content_background))
-            .when(self.picking, |viewport| viewport.cursor(CursorStyle::Crosshair))
+            .when(self.picking || self.editing_gradient(), |viewport| viewport.cursor(CursorStyle::Crosshair))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -776,6 +809,7 @@ impl Render for Viewport {
                         let viewport = painting.read(cx);
                         if let Some(jpeg) = &viewport.jpeg {
                             viewport.paint_jpeg(jpeg, bounds, window);
+                            viewport.paint_gradient(window);
                             return;
                         }
                         let current = surface.lock().unwrap_or_else(|error| error.into_inner()).clone();
@@ -788,6 +822,7 @@ impl Render for Viewport {
                                 window.request_animation_frame();
                             }
                         }
+                        viewport.paint_gradient(window);
                         if retry.load(Ordering::Acquire) {
                             window.request_animation_frame();
                         }

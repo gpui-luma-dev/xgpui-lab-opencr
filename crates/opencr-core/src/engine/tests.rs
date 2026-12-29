@@ -366,3 +366,120 @@ fn levels_only_map_the_current_side_and_preserve_the_input_histogram() {
     develop.set_levels(Levels::default());
     assert_eq!(draw(&develop, &view), baseline);
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn clipping_warnings_follow_levels_only_on_the_edited_side() {
+    use super::{
+        gpu::Split,
+        levels::{Handle, Levels},
+        histogram::Zones,
+    };
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.3)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    develop.set_split(Some(Split::Vertical(64)));
+    let baseline = draw(&develop, &view);
+    let counts = histogram(&develop, adjust);
+    develop.set_clipping_warnings(true);
+    assert_eq!(draw(&develop, &view)[96], baseline[96]);
+    let mut zones = Zones::default();
+    zones.toggle(0);
+    zones.toggle(10);
+    develop.set_zone_mask(zones);
+    for (handle, value, warning) in [(Handle::Black, 0.88, [0., 0., 1.]), (Handle::White, 0.12, [1., 0., 0.])] {
+        let mut levels = Levels::default();
+        levels.move_to(handle, value);
+        develop.set_levels(levels);
+        let result = draw(&develop, &view);
+        assert_eq!(result[32], baseline[32]);
+        assert_eq!(result[96], warning);
+        assert_eq!(result[97], warning);
+        assert_eq!(histogram(&develop, adjust), counts);
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn linear_mask_exposes_only_selected_pixels_and_preview_is_display_only() {
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.18)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let before = draw(&develop, &view);
+    view.adjust.gradient_mask = Some(super::gradient::GradientMask { exposure: 1., ..Default::default() });
+    let edited = draw(&develop, &view);
+    let top = 16 * 128 + 64;
+    let bottom = 112 * 128 + 64;
+    assert!(edited[top][0] > before[top][0]);
+    assert_eq!(edited[bottom], before[bottom]);
+    let counts = histogram(&develop, view.adjust);
+    assert_ne!(counts, histogram(&develop, adjust));
+    develop.preview_gradient = true;
+    let preview = draw(&develop, &view);
+    assert!(preview[top][0] > preview[top][1]);
+    assert_eq!(preview[bottom], before[bottom]);
+    assert_eq!(counts, histogram(&develop, view.adjust));
+}
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn radial_mask_matches_cpu_coverage_for_rotated_and_inverted_ellipses() {
+    use super::gradient::{Ellipse, GradientMask, Shape, Ramp};
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.18)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let before = draw(&develop, &view);
+    let mut mask = GradientMask {
+        basic: Default::default(),
+        inverted: false,
+        shape: Shape::Radial(Ellipse { radii: [0.35, 0.15], angle: 35., ..Default::default() }),
+        exposure: 1.,
+    };
+    for inverted in [false, true] {
+        view.adjust.gradient_mask = Some(mask);
+        develop.preview_gradient = false;
+        let edited = draw(&develop, &view);
+        let (inside, outside) = if inverted {
+            (0, 64 * 128 + 64)
+        } else {
+            (64 * 128 + 64, 0)
+        };
+        assert!(edited[inside][0] > before[inside][0]);
+        assert_eq!(edited[outside], before[outside]);
+        develop.preview_gradient = true;
+        let preview = draw(&develop, &view);
+        let ramp = Ramp::new(Some(mask), view.viewport);
+        for (i, pixel) in preview.iter().enumerate() {
+            let weight = ramp.weight((i % 128) as f32 + 0.5, (i / 128) as f32 + 0.5);
+            assert!((pixel[1] - edited[i][1] * (1. - 0.55 * weight)).abs() < 0.001, "pixel {i}");
+        }
+        mask.invert();
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn masked_brightness_fades_to_unchanged_raw_pixels() {
+    use super::{gradient::GradientMask, levels::BasicAdjustments};
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.18)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let before = draw(&develop, &view);
+    let mut mask =
+        GradientMask { basic: BasicAdjustments { brightness: 50, ..Default::default() }, ..Default::default() };
+    let [top, mid, bottom] = [16, 64, 112].map(|y| y * 128 + 64);
+    view.adjust.gradient_mask = Some(mask);
+    let edited = draw(&develop, &view);
+    assert_eq!(edited[bottom], before[bottom]);
+    assert!(edited[top][0] > edited[mid][0] && edited[mid][0] > before[mid][0]);
+    assert_ne!(histogram(&develop, adjust), histogram(&develop, view.adjust));
+    mask.invert();
+    view.adjust.gradient_mask = Some(mask);
+    let flipped = draw(&develop, &view);
+    assert_eq!(flipped[top], before[top]);
+    assert!(flipped[bottom][0] > before[bottom][0]);
+}

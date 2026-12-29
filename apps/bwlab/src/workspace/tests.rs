@@ -21,6 +21,17 @@ fn start() -> (TestAppContext, WindowHandle<Workspace>) {
     (app, window)
 }
 
+/// A short stack with room to exercise docking and reordering.
+fn start_with_masks_and_loupe() -> (TestAppContext, WindowHandle<Workspace>) {
+    let (mut app, window) = start();
+    window
+        .update(&mut app, |this, _, cx| {
+            this.change(cx, |layout| *layout = Layout::with_masks_and_loupe());
+        })
+        .unwrap();
+    (app, window)
+}
+
 /// The window, drawn at a fixed size.
 fn visual(app: &TestAppContext, window: WindowHandle<Workspace>) -> VisualTestContext {
     let cx = VisualTestContext::from_window(window.into(), app);
@@ -37,7 +48,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 #[test]
 fn the_panel_buttons_and_arrow_keys_change_the_layout() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let layout = |cx: &mut VisualTestContext| window.update(cx, |this, _, _| this.layout.clone()).unwrap();
 
@@ -134,7 +145,7 @@ fn the_toolbar_starts_under_the_photo_and_can_be_dragged() {
 
 #[test]
 fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     window
         .update(&mut cx, |this, _, cx| {
@@ -193,7 +204,7 @@ fn zoom_from_under_hidden_panels_stays_centered_and_dragging_cannot_pan() {
 
 #[test]
 fn shift_tab_preserves_the_image_and_restores_the_work_panels() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     window
         .update(&mut cx, |this, _, cx| {
@@ -261,7 +272,7 @@ fn the_presets_tray_fits_its_list() {
 
 #[test]
 fn a_dragged_panel_lands_where_it_is_let_go() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let place =
         |cx: &mut VisualTestContext| window.update(cx, |this, _, _| this.layout.panel(PanelId::Masks).place).unwrap();
@@ -321,7 +332,7 @@ fn a_dragged_panel_lands_where_it_is_let_go() {
 
 #[test]
 fn the_menus_dock_hide_and_reset_panels() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     window
         .update(&mut app.clone(), |this, _, cx| {
             this.panel_command(PanelId::Loupe, "right", cx);
@@ -339,7 +350,7 @@ fn the_menus_dock_hide_and_reset_panels() {
 // The test window can't show that it covers the screen, so this checks only what is drawn.
 #[test]
 fn f_shows_the_photo_alone_and_escape_goes_back() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let press = |cx: &mut VisualTestContext, key| {
         cx.simulate_keystrokes(key);
@@ -361,7 +372,7 @@ fn f_shows_the_photo_alone_and_escape_goes_back() {
 
 #[test]
 fn keys_still_work_after_the_focused_control_goes_away() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     let press = |cx: &mut VisualTestContext, key: &str| {
         cx.simulate_keystrokes(key);
@@ -377,7 +388,7 @@ fn keys_still_work_after_the_focused_control_goes_away() {
 
 #[test]
 fn the_collapse_arrow_turns_with_its_panel() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     for collapsed in [true, false] {
         click(&mut cx, "masks-collapse");
@@ -388,7 +399,7 @@ fn the_collapse_arrow_turns_with_its_panel() {
 
 #[test]
 fn new_panel_creates_independent_blank_panels() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     click(&mut cx, "masks-collapse");
 
@@ -423,7 +434,7 @@ fn new_panel_creates_independent_blank_panels() {
 
 #[test]
 fn an_empty_host_accepts_a_grip_drop_and_reflows_on_collapse_and_close() {
-    let (app, window) = start();
+    let (app, window) = start_with_masks_and_loupe();
     let mut cx = visual(&app, window);
     click(&mut cx, "adjustments-close");
     let photo = cx.debug_bounds("photo").unwrap();
@@ -492,26 +503,26 @@ fn a_long_host_scrolls_and_a_scrolled_panel_detaches_at_the_pointer() {
 fn cancelling_a_panel_transfer_leaves_the_stack_intact() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    let initial = cx.debug_bounds("panel-masks").unwrap();
-    let pin = cx.debug_bounds("masks-pin").unwrap();
-    let from = cx.debug_bounds("masks-handle").unwrap().center();
+    let initial = cx.debug_bounds("panel-original-image").unwrap();
+    let pin = cx.debug_bounds("original-image-pin").unwrap();
+    let from = cx.debug_bounds("original-image-handle").unwrap().center();
     let to = cx.debug_bounds("panel-adjustments").unwrap().center();
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    let moved = cx.debug_bounds("panel-masks").unwrap();
+    let moved = cx.debug_bounds("panel-original-image").unwrap();
     assert_eq!(moved.origin, initial.origin + (to - from));
     assert_eq!(moved.size, initial.size);
-    assert_eq!(cx.debug_bounds("masks-pin").unwrap().origin, pin.origin + (to - from));
+    assert_eq!(cx.debug_bounds("original-image-pin").unwrap().origin, pin.origin + (to - from));
     let middle = gpui::point(px(640.0), px(270.0));
     cx.simulate_mouse_move(middle, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("panel-masks").unwrap().origin, initial.origin + (middle - from));
+    assert_eq!(cx.debug_bounds("panel-original-image").unwrap().origin, initial.origin + (middle - from));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("panel-masks").unwrap(), initial);
+    assert_eq!(cx.debug_bounds("panel-original-image").unwrap(), initial);
     window
         .update(&mut cx, |this, _, _| {
             assert!(this.dragging_panel.is_none());
@@ -549,14 +560,17 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
     let photo = cx.debug_bounds("photo").unwrap();
+    for panel in ["panel-original-image", "panel-histogram", "panel-zone-system", "panel-levels", "panel-adjustments"] {
+        let bounds = cx.debug_bounds(panel).unwrap();
+        assert!(bounds.size.height > px(HEADER) && bounds.bottom() <= px(900.), "{panel} {bounds:?}");
+    }
     for (item, panel) in [
         ("menu-row-filters", "panel-filters"),
         ("menu-row-presets", "panel-presets"),
         ("menu-row-history", "panel-history"),
-        ("menu-row-original-image", "panel-original-image"),
-        ("menu-row-histogram", "panel-histogram"),
+        ("menu-row-masks", "panel-masks"),
+        ("menu-row-loupe", "panel-loupe"),
         ("menu-row-sensitivity", "panel-sensitivity"),
-        ("menu-row-levels", "panel-levels"),
     ] {
         assert!(cx.debug_bounds(panel).is_none());
         click(&mut cx, "panels");
@@ -578,9 +592,7 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
 fn histogram_plot_follows_panel_visibility() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
-    assert!(cx.debug_bounds("histogram-plot").is_none());
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-histogram");
+
     let plot = cx.debug_bounds("histogram-plot").unwrap();
     assert!(plot.size.height >= px(90.0));
     click(&mut cx, "histogram-collapse");
@@ -605,12 +617,9 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
             .unwrap()
     };
     let photo = cx.debug_bounds("photo").unwrap();
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-zone-system");
     assert_eq!(state(&mut cx), (Channel::Luma, Default::default(), true));
     window
         .update(&mut cx, |this, _, cx| {
-            this.panel_command(PanelId::ZoneSystem, "left", cx);
             if let Some(path) = std::env::var_os("OPENCR_JPEG") {
                 this.open_path(path.into(), cx);
             }
@@ -648,8 +657,6 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
     click(&mut cx, "zone-4");
     picks.toggle(4);
     assert_eq!(state(&mut cx), (Channel::Luma, picks, true));
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-histogram");
     assert!(cx.debug_bounds("histogram-plot").is_some());
     assert!(cx.debug_bounds("zone-plot").is_some());
     if let Some(cached) = cached {
@@ -663,8 +670,6 @@ fn original_image_panel_fits_the_color_photo_without_moving_the_work_surface() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
     let photo = cx.debug_bounds("photo").unwrap();
-    click(&mut cx, "panels");
-    click(&mut cx, "menu-row-original-image");
     assert!(cx.debug_bounds("original-thumbnail").is_none());
     if let Some(path) = std::env::var_os("OPENCR_JPEG") {
         window.update(&mut cx, |this, _, cx| this.open_path(path.into(), cx)).unwrap();
@@ -763,10 +768,6 @@ fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
         .unwrap();
     cx.run_until_parked();
     let photo = cx.debug_bounds("photo").unwrap();
-    // Avoid the closing menu covering the left handles during its fade.
-    window.update(&mut cx, |this, _, cx| this.panels_command("levels", cx)).unwrap();
-    cx.update(|window, app| window.simulate_next_frame(app));
-    cx.run_until_parked();
     let graph = cx.debug_bounds("levels-graph").unwrap();
     let state = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
     assert!(graph.size.width > px(210.) && graph.size.height > px(210.), "{graph:?}");
@@ -797,4 +798,322 @@ fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
     click(&mut cx, "levels-reset");
     assert_eq!(state(&mut cx), Levels::default());
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
+}
+
+#[test]
+fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
+    use opencr_core::engine::levels::Handle;
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |v, cx| {
+                v.pretend_image([1600, 900]);
+                let mut levels = v.levels();
+                levels.move_to(Handle::Black, 0.1);
+                v.set_levels(levels, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
+    let original = state(&mut cx);
+    for id in [
+        "basic-brightness",
+        "basic-whites",
+        "basic-highlights",
+        "basic-midtones",
+        "basic-shadows",
+        "basic-blacks",
+    ] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        let target = bounds.center() + gpui::point(bounds.size.width * 0.25, px(0.));
+        cx.simulate_click(target, Modifiers::default());
+        cx.run_until_parked();
+    }
+    let edited = state(&mut cx);
+    let basic = edited.basic();
+    assert!(
+        basic.brightness > 0
+            && basic.highlights > 0
+            && basic.midtones > 0
+            && basic.shadows > 0
+            && basic.whites > 0
+            && basic.blacks > 0,
+        "{basic:?}"
+    );
+    assert_eq!(edited.reset_handles().basic(), basic);
+    click(&mut cx, "basic-toggle");
+    assert!(cx.debug_bounds("basic-brightness").is_none());
+    click(&mut cx, "basic-toggle");
+    assert_eq!(state(&mut cx), edited);
+    let panel = cx.debug_bounds("panel-adjustments").unwrap();
+    for id in ["contrast", "soft-contrast", "hard-contrast", "amplify-whites", "amplify-blacks"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(panel.contains(&bounds.bottom_right()), "{id} {bounds:?}");
+        let target = bounds.center() - gpui::point(bounds.size.width * 0.25, px(0.));
+        cx.simulate_click(target, Modifiers::default());
+        cx.run_until_parked();
+    }
+    let contrast = state(&mut cx).basic().contrast;
+    assert!(
+        contrast.amount < 0
+            && contrast.soft < 0
+            && contrast.hard < 0
+            && contrast.amplify_whites < 0
+            && contrast.amplify_blacks < 0,
+        "{contrast:?}"
+    );
+    click(&mut cx, "contrast-toggle");
+    assert!(cx.debug_bounds("hard-contrast").is_none());
+    assert!(cx.debug_bounds("basic-brightness").is_some());
+    click(&mut cx, "contrast-toggle");
+    click(&mut cx, "basic-reset");
+    assert_eq!(state(&mut cx).basic().contrast, contrast);
+    click(&mut cx, "contrast-reset");
+    assert_eq!(state(&mut cx), original);
+}
+
+fn gradient_workspace(app: &TestAppContext, window: WindowHandle<Workspace>) -> VisualTestContext {
+    let mut cx = visual(app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |v, cx| {
+                v.pretend_image([1200, 800]);
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.simulate_resize(size(px(1350.), px(850.)));
+    cx.run_until_parked();
+    click(&mut cx, "tool-mask");
+    cx
+}
+
+#[test]
+fn linear_mask_can_be_drawn_inverted_and_removed() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let [a, b] = window
+        .update(&mut cx, |this, _, cx| {
+            [[0.3, 0.5], [0.7, 0.5]].map(|p| this.viewport.read(cx).window_point(p).unwrap())
+        })
+        .unwrap();
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                let v = this.viewport.read(cx);
+                (v.adjustments().gradient_mask, v.editing_gradient())
+            })
+            .unwrap()
+    };
+    let endpoints = |mask: opencr_core::engine::gradient::GradientMask| {
+        let opencr_core::engine::gradient::Shape::Linear { full, clear } = mask.shape else {
+            panic!("expected linear gradient")
+        };
+        (full, clear)
+    };
+    let drawn = state(&mut cx).0.unwrap();
+    let (full, clear) = endpoints(drawn);
+    assert!((full[0] - 0.3).abs() < 0.01 && (clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
+    click(&mut cx, "mask-hide");
+    assert_eq!(state(&mut cx), (Some(drawn), true));
+    assert!(cx.debug_bounds("mask-show").is_some());
+    let moved = a + gpui::point(px(0.), px(40.));
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(endpoints(state(&mut cx).0.unwrap()).0[1] > 0.5);
+    let slider = cx.debug_bounds("mask-exposure").unwrap();
+    cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(state(&mut cx).0.unwrap().exposure > 0.);
+    let exposed = state(&mut cx);
+    click(&mut cx, "mask-show");
+    assert_eq!(state(&mut cx), exposed);
+    assert!(cx.debug_bounds("mask-hide").is_some());
+    click(&mut cx, "mask-invert");
+    let inverted = state(&mut cx).0.unwrap();
+    assert!(inverted.inverted);
+    assert_eq!(inverted.shape, exposed.0.unwrap().shape);
+    click(&mut cx, "mask-invert");
+    assert_eq!(state(&mut cx), exposed);
+    click(&mut cx, "mask-done");
+    assert!(!state(&mut cx).1);
+    click(&mut cx, "mask-show");
+    assert!(!state(&mut cx).1);
+    click(&mut cx, "mask-hide");
+    click(&mut cx, "mask-edit");
+    assert!(state(&mut cx).1);
+    click(&mut cx, "mask-remove");
+    assert_eq!(state(&mut cx), (None, false));
+}
+
+#[test]
+fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
+    use opencr_core::engine::gradient::Shape;
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add-radial");
+    let state = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                let mask = this.viewport.read(cx).adjustments().gradient_mask.unwrap();
+                let Shape::Radial(e) = mask.shape else {
+                    panic!("expected radial gradient")
+                };
+                (e, mask.exposure, mask.inverted)
+            })
+            .unwrap()
+    };
+    let drag = |cx: &mut VisualTestContext, from, to| {
+        let [a, b] = window
+            .update(cx, |this, _, cx| [from, to].map(|p| this.viewport.read(cx).window_point(p).unwrap()))
+            .unwrap();
+        cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    drag(&mut cx, [0.35, 0.4], [0.55, 0.55]);
+    let (drawn, _, _) = state(&mut cx);
+    assert!((drawn.center[0] - 0.35).abs() < 0.01 && (drawn.radii[1] - 0.15).abs() < 0.01, "{drawn:?}");
+    click(&mut cx, "mask-hide");
+    drag(&mut cx, [0.35, 0.4], [0.5, 0.5]);
+    drag(&mut cx, [0.7, 0.5], [0.8, 0.5]);
+    let (moved, _, _) = state(&mut cx);
+    assert!((moved.center[1] - 0.5).abs() < 0.01 && (moved.radii[0] - 0.3).abs() < 0.01, "{moved:?}");
+    for id in ["mask-feather", "mask-rotation", "mask-exposure"] {
+        let slider = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+        cx.run_until_parked();
+    }
+    let (e, ev, _) = state(&mut cx);
+    assert!(e.angle > 0. && e.feather > 0.5 && ev > 0., "{e:?} {ev}");
+    click(&mut cx, "mask-invert");
+    assert_eq!(state(&mut cx), (e, ev, true));
+    click(&mut cx, "mask-done");
+    click(&mut cx, "mask-remove");
+    click(&mut cx, "mask-add");
+    assert!(cx.debug_bounds("mask-rotation").is_none());
+    click(&mut cx, "mask-invert");
+    window
+        .update(&mut cx, |this, _, cx| assert!(this.viewport.read(cx).adjustments().gradient_mask.unwrap().inverted))
+        .unwrap();
+}
+
+#[test]
+fn gradient_editing_locks_the_photo_until_done() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add-radial");
+    let corners = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| [[0., 0.], [1., 1.]].map(|p| this.viewport.read(cx).window_point(p).unwrap()))
+            .unwrap()
+    };
+    let before = corners(&mut cx);
+    let position = cx.debug_bounds("photo").unwrap().center();
+    let zoom = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    zoom(&mut cx);
+    assert_eq!(corners(&mut cx), before);
+    click(&mut cx, "mask-hide");
+    zoom(&mut cx);
+    assert_eq!(corners(&mut cx), before);
+    click(&mut cx, "mask-done");
+    zoom(&mut cx);
+    assert_ne!(corners(&mut cx), before);
+}
+
+#[test]
+fn gradient_overlay_hides_on_exposure_and_tone_adjustments() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add-radial");
+    for id in ["mask-feather", "mask-rotation", "mask-exposure", "basic-brightness", "contrast"] {
+        let slider = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+        cx.run_until_parked();
+        if matches!(id, "mask-feather" | "mask-rotation") {
+            assert!(cx.debug_bounds("mask-hide").is_some());
+        } else {
+            assert!(cx.debug_bounds("mask-show").is_some(), "{id} should hide the overlay");
+            assert!(cx.debug_bounds("mask-done").is_some());
+            click(&mut cx, "mask-show");
+        }
+    }
+}
+
+#[test]
+fn gradient_overlay_returns_only_after_the_last_adjustment() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let adjust = |cx: &mut VisualTestContext, id| {
+        let slider = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let wait = |cx: &mut VisualTestContext, ms| {
+        app.executor().advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    adjust(&mut cx, "mask-exposure");
+    wait(&mut cx, 300);
+    adjust(&mut cx, "basic-brightness");
+    wait(&mut cx, 300);
+    assert!(cx.debug_bounds("mask-show").is_some(), "the latest change restarts the delay");
+    wait(&mut cx, 250);
+    assert!(cx.debug_bounds("mask-hide").is_some(), "the overlay should return");
+    click(&mut cx, "mask-hide");
+    adjust(&mut cx, "contrast");
+    wait(&mut cx, 600);
+    assert!(cx.debug_bounds("mask-show").is_some(), "respect manual hide");
+    click(&mut cx, "mask-show");
+    adjust(&mut cx, "basic-whites");
+    click(&mut cx, "mask-done");
+    wait(&mut cx, 600);
+    assert!(cx.debug_bounds("mask-show").is_some(), "Done cancels restoration");
+}
+
+#[test]
+fn brightness_during_linear_edit_leaves_global_settings_alone() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let global = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
+    let before = global(&mut cx);
+    click(&mut cx, "mask-add");
+    let slider = cx.debug_bounds("basic-brightness").unwrap();
+    cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(global(&mut cx), before, "masked brightness changed the whole photo");
+    let active =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).active_basic()).unwrap();
+    let masked = active(&mut cx);
+    assert!(masked.brightness > 0);
+    click(&mut cx, "mask-done");
+    assert_eq!(active(&mut cx), before.basic());
+    let slider = cx.debug_bounds("basic-brightness").unwrap();
+    cx.simulate_click(slider.center() - gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    let changed = global(&mut cx);
+    assert!(changed.basic().brightness < 0);
+    click(&mut cx, "mask-edit");
+    assert_eq!(active(&mut cx), masked);
+    click(&mut cx, "basic-reset");
+    assert_eq!(active(&mut cx), Default::default());
+    assert_eq!(global(&mut cx), changed);
 }

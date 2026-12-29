@@ -133,6 +133,29 @@ mod tests {
 
     #[test]
     #[ignore = "needs OPENCR_DNG and a GPU"]
+    fn visible_original_panel_receives_the_new_raw_photo() {
+        let Some(path) = std::env::var_os("OPENCR_DNG") else {
+            return;
+        };
+        let app = gpui::TestAppContext::single();
+        let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+        app.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.set_original_visible(true, cx);
+                v.open_path(path.into(), cx);
+            })
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(v.state(), State::Ready { .. }), "{:?}", v.state());
+            let image = v.original_thumbnail().expect("already visible panel needs a thumbnail after loading");
+            assert!(!image.as_bytes(0).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "needs OPENCR_DNG and a GPU"]
     fn raw_original_is_rendered_on_demand_and_cached_in_color() {
         let Some(path) = std::env::var_os("OPENCR_DNG") else {
             return;

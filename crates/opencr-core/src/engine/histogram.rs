@@ -47,26 +47,26 @@ pub(crate) fn jpeg_gray_f32(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+pub(super) static LINEAR: std::sync::LazyLock<[f32; BINS]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let c = i as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
+});
+
 /// Weight in linear light, then encode for the same display axis as the GPU histogram.
 pub(crate) fn luma_bin(r: usize, g: usize, b: usize) -> usize {
-    static LINEAR: std::sync::LazyLock<[f32; BINS]> = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|i| {
-            let c = i as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        })
-    });
-
     bin_of(0.2126 * LINEAR[r] + 0.7152 * LINEAR[g] + 0.0722 * LINEAR[b])
 }
 
 impl Histogram {
     /// One sample per equal portion of the raster, or every pixel for small photos.
     /// Jitter within each portion so repeating textures do not alias with a fixed stride.
-    pub(crate) fn sample_bgra(bytes: &[u8], grayscale: bool) -> Self {
+    pub(crate) fn sample_bgra(bytes: &[u8], grayscale: bool, width: usize, ramp: super::gradient::Ramp) -> Self {
         let pixels = bytes.len() / 4;
         let samples = pixels.min(SAMPLE_LIMIT);
         let mut channels = [[0; BINS]; CHANNELS];
@@ -82,7 +82,9 @@ impl Histogram {
             let g = bytes[index + 1] as usize;
             let r = bytes[index + 2] as usize;
             if grayscale {
-                let gray = jpeg_gray(r, g, b);
+                let pixel = index / 4;
+                let weight = ramp.weight((pixel % width) as f32 + 0.5, (pixel / width) as f32 + 0.5);
+                let gray = ramp.adjust_gray(jpeg_gray(r, g, b), weight);
                 for bins in &mut channels {
                     bins[gray] += 1;
                 }
@@ -139,7 +141,8 @@ mod tests {
 
     #[test]
     fn jpeg_counts_rgb_and_linear_light_luma() {
-        let counts = Histogram::sample_bgra(&[0, 0, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255], false);
+        let counts =
+            Histogram::sample_bgra(&[0, 0, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255], false, 3, Default::default());
         assert_eq!(counts.total(), 3);
         assert_eq!(counts.channels[0][255], 2);
         assert_eq!(counts.channels[1][255], 1);
@@ -153,7 +156,7 @@ mod tests {
     fn large_jpegs_have_a_fixed_budget_spread_across_the_photo() {
         let mut bytes = vec![0; SAMPLE_LIMIT * 4 * 8];
         bytes[SAMPLE_LIMIT * 4 * 4..].fill(255);
-        let counts = Histogram::sample_bgra(&bytes, false);
+        let counts = Histogram::sample_bgra(&bytes, false, 1, Default::default());
         for bins in counts.channels {
             assert_eq!(bins[0] as usize, SAMPLE_LIMIT / 2);
             assert_eq!(bins[255] as usize, SAMPLE_LIMIT / 2);

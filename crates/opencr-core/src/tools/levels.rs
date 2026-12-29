@@ -1,4 +1,4 @@
-//! Levels is a view of the input histogram. Luma buttons own the drag handles and keyboard focus.
+//! Levels overlays its editable curve on the displayed histogram. Luma buttons own the drag handles and keyboard focus.
 use gpui::{
     App, Bounds, DragMoveEvent, Empty, Entity, Hsla, IntoElement, KeyDownEvent, Pixels, Window, canvas, div,
     prelude::*, px, relative,
@@ -108,11 +108,15 @@ impl LevelsEditor {
         Self { viewport: viewport.clone(), handles }
     }
 
+    pub(crate) fn graph_counts(view: &Viewport) -> Option<&Histogram> {
+        view.histogram().map(AsRef::as_ref)
+    }
+
     pub fn view(&self, chrome: &LumaChrome, cx: &App) -> impl IntoElement + use<> {
         let view = self.viewport.read(cx);
         let viewport = self.viewport.clone();
         let levels = view.levels();
-        let counts = view.levels_input().map(AsRef::as_ref);
+        let counts = Self::graph_counts(view);
         let ink = chrome.body_text;
         let handles = self.handles.iter().map(|HandleButton { handle, marker, button }| {
             let [x, y] = levels.point(*handle);
@@ -166,10 +170,10 @@ fn histogram(counts: Option<&Histogram>, ink: Hsla) -> impl IntoElement + use<> 
         .enumerate()
         .map(|(i, &count)| Sample::new(i as f64 / (BINS - 1) as f64, plot_height(count, peak)))
         .collect::<Vec<_>>();
-    let data = Dataset::new().with_series(Series::new("luma", "Luminance", samples)).expect("one input series");
+    let data = Dataset::new().with_series(Series::new("luma", "Luminance", samples)).expect("one luminance series");
     let scale = || NumericScale::new().domain(0.0..=1.).tick_values([0., 0.25, 0.5, 0.75, 1.]);
     CartesianChartBuilder::new(data)
-        .id("levels-input")
+        .id("levels-histogram")
         .x_scale(scale())
         .y_scale(scale())
         .axes([])

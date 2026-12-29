@@ -38,8 +38,8 @@ fn fragment(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Only the crop editor shows the whole frame, whose corners a turned image leaves empty.
     if (any(p < vec2<f32>(-0.5)) || any(p > view.image + 0.5)) { return view.background; }
     let footprint = 1.0 / view.zoom;
-    var color = vignette(shade(p, footprint), q);
-    // The final entry is always white for an active monochrome curve.
+    var color = shade(p, q, footprint);
+    // The final entry stays positive even with Whites at its minimum. Zero means bypass.
     if (view.levels[63].w > 0.0) {
         let index = srgb_encode(dot(color, view.display_luma.xyz)) * 255.0;
         let lo = u32(index);
@@ -47,12 +47,19 @@ fn fragment(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let tone = mix(view.levels[lo / 4u][lo % 4u], view.levels[hi / 4u][hi % 4u], fract(index));
         color = vec3<f32>(srgb_decode(tone));
     }
-    // Only classify stripe pixels. Use the histogram's encoded display-luma bin.
-    let zones = u32(view.display_luma.w);
-    if (zones != 0u && (u32(frag.x) + u32(frag.y)) % 12u < 2u) {
+    // Use the histogram's encoded display-luma bin. Endpoint warnings override zone stripes.
+    let flags = u32(view.display_luma.w);
+    if ((flags & (1u << 12u)) != 0u) {
+        return vec4<f32>(mix(color, vec3<f32>(1.0, 0.0, 0.0), 0.55 * gradient_weight(p)), 1.0);
+    }
+    let clipping = (flags & (1u << 11u)) != 0u;
+    let stripe = (flags & 0x7ffu) != 0u && (u32(frag.x) + u32(frag.y)) % 12u < 2u;
+    if (clipping || stripe) {
         let bin = u32(round(srgb_encode(dot(color, view.display_luma.xyz)) * 255.0));
+        if (clipping && bin == 0u) { return vec4<f32>(0.0, 0.0, 1.0, 1.0); }
+        if (clipping && bin == 255u) { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
         let zone = bin * 11u / 256u;
-        if ((zones & (1u << zone)) != 0u) {
+        if (stripe && (flags & (1u << zone)) != 0u) {
             return vec4<f32>(mix(color, vec3<f32>(1.0, 0.0, 0.0), 0.82), 1.0);
         }
     }

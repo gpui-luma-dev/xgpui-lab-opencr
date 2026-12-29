@@ -1,5 +1,7 @@
 //! The window: a top bar over the work area, where the photo sits between the panel columns, with
 //! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
+mod basic;
+mod masks;
 mod controls;
 mod hosts;
 mod move_handle;
@@ -86,6 +88,8 @@ pub(crate) struct Workspace {
     controls: Controls,
     zones: Entity<ZoneSystem>,
     levels: LevelsEditor,
+    basic: basic::Basic,
+    masks: masks::Masks,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -125,15 +129,27 @@ impl Workspace {
         let focus_scope = cx.focus_handle();
         window.focus(&focus_scope, cx);
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
-        let viewport =
-            cx.new(|_| Viewport::new(look.clone()).with_locked_center().with_jpeg_support().with_monochrome_default());
+        let viewport = cx.new(|_| {
+            Viewport::new(look.clone())
+                .with_locked_center()
+                .with_jpeg_support()
+                .with_monochrome_default()
+                .with_clipping_warnings()
+        });
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
             viewport.set_fit_insets(fit_insets(), cx);
             viewport.set_clear_surround(true, cx);
             viewport.set_show_status(false, cx);
         });
-        cx.observe(&viewport, |_, _, cx| cx.notify()).detach();
+        cx.observe(&viewport, |this, viewport, cx| {
+            let v = viewport.read(cx);
+            let mask = v.adjustments().gradient_mask;
+            this.basic.sync(v.has_image(), v.active_basic(), cx);
+            this.masks.sync(mask, cx);
+            cx.notify();
+        })
+        .detach();
         // Closing a panel or hiding the surround can take the focused control with it, and the
         // workspace's keys are only heard from inside its focus scope.
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
@@ -146,6 +162,8 @@ impl Workspace {
         })
         .detach();
         let workspace = Self {
+            masks: masks::Masks::new(&look, cx),
+            basic: basic::Basic::new(&look, cx),
             levels: LevelsEditor::new(&look, &viewport, cx),
             zones,
             look,
@@ -207,6 +225,9 @@ impl Workspace {
             Default::default()
         };
         self.viewport.update(cx, |view, cx| {
+            if !visible(PanelId::Masks) {
+                view.edit_gradient(false, cx);
+            }
             view.set_histogram_visible(zones || visible(PanelId::Histogram) || visible(PanelId::Levels), cx);
             view.set_zone_mask(mask, cx);
             view.set_original_visible(visible(PanelId::OriginalImage), cx);

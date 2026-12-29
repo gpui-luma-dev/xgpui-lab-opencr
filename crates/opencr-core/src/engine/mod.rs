@@ -22,6 +22,7 @@ pub mod dehaze;
 pub mod geometry;
 pub mod gpu;
 pub mod grading;
+pub mod gradient;
 pub mod histogram;
 pub mod lens;
 pub mod levels;
