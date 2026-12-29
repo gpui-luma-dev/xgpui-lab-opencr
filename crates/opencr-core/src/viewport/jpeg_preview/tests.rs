@@ -290,3 +290,44 @@ fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
         assert_eq!(v.histogram().unwrap().channels[3], counts);
     });
 }
+
+#[test]
+fn cancellation_immediately_removes_rendered_draft_and_rejects_its_late_replacement() {
+    use crate::editor::{Edit, Field, Tool, Update, operations::Status};
+    use crate::viewport::{Photo, jpeg::Jpeg};
+    use gpui::AppContext;
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    let tool = Tool::Basic(Field::Brightness);
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.extent = [8, 8];
+            let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
+            let image = Arc::new(RenderImage::new([frame]));
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
+            v.edit_basic(Edit::Set(Field::Brightness, 10), cx);
+            v.begin_edit(tool, cx);
+            v.update_edit(tool, Update::Value(40), cx);
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 40);
+            v.update_edit(tool, Update::Value(80), cx);
+            let late = v.preview_operation().unwrap();
+            assert_eq!(late.status, Status::Running);
+            v.cancel_edit(cx);
+            assert!(v.jpeg_preview.frame.is_none(), "a cancelled draft remained on screen");
+            assert_eq!(v.editor.operation(late.id).unwrap().status, Status::Finished(Outcome::Superseded));
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        let v = view.read(cx);
+        let op = v.preview_operation().unwrap();
+        assert_eq!(op.input.draft, None);
+        assert_eq!(op.status, Status::Finished(Outcome::Succeeded { revision: 1 }));
+        assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 10);
+    });
+}

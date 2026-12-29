@@ -6,6 +6,8 @@ use crate::engine::{
 };
 use std::collections::{BTreeMap, VecDeque};
 
+pub mod operations;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContextId(pub u64);
 
@@ -217,6 +219,7 @@ const MAX_BATCH: usize = 256;
 
 #[derive(Default)]
 pub struct Session {
+    operations: operations::Operations,
     revision: u64,
     document: Document,
     targets: BTreeMap<ContextId, Target>,
@@ -254,6 +257,7 @@ impl Session {
     }
 
     fn install(&mut self, node: NodeId, doc: Document) {
+        self.operations.invalidate_outputs(None, self.document, doc);
         self.node = node;
         self.document = doc;
         self.revision += 1;
@@ -379,8 +383,10 @@ impl Session {
             _ => return Err(Rejection::WrongInteraction),
         }
         if doc != draft.document {
+            let old = draft.document;
             draft.document = doc;
             draft.updates += 1;
+            self.operations.invalidate_outputs(Some(owner), old, doc);
         }
         Ok(())
     }
@@ -390,6 +396,7 @@ impl Session {
         if draft.suspended {
             return Err(Rejection::Suspended);
         }
+        self.operations.end_draft(id);
         self.draft = None;
         let label = match draft.tool {
             Tool::Basic(_) => "Adjustment",
@@ -402,14 +409,17 @@ impl Session {
 
     pub fn cancel(&mut self, owner: ContextId, id: TransactionId) -> Result<(), Rejection> {
         self.owned(owner, id)?;
+        self.operations.end_draft(id);
         self.draft = None;
         Ok(())
     }
 
     pub fn disconnect(&mut self, owner: ContextId) {
-        if self.draft.is_some_and(|d| d.owner == owner) {
+        if let Some(draft) = self.draft.filter(|d| d.owner == owner) {
+            self.operations.end_draft(draft.id);
             self.draft = None;
         }
+        self.operations.disconnect(owner);
         self.targets.remove(&owner);
     }
 }

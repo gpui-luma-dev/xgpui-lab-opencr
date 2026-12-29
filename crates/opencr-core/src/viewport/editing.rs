@@ -2,10 +2,39 @@
 use super::*;
 use crate::editor::{ContextId, Direction, Document, Edit, Snapshot, Tool, Update};
 use crate::engine::levels::BasicAdjustments;
+use crate::editor::operations::{Operation, OperationId, Outcome, Status};
 
 pub(super) const DESKTOP: ContextId = ContextId(0);
 
 impl Viewport {
+    pub fn histogram_operation(&self) -> Option<Operation> {
+        self.editor.operation(self.histogram.latest?)
+    }
+
+    pub fn preview_operation(&self) -> Option<Operation> {
+        self.editor.operation(self.jpeg_preview.latest?)
+    }
+
+    pub(super) fn obsolete(&self, id: Option<OperationId>) -> bool {
+        id.is_some_and(|id| {
+            let Some(op) = self.editor.operation(id) else {
+                return true;
+            };
+            op.status == Status::Finished(Outcome::Superseded)
+                || op.input.draft.is_some_and(|(id, _)| self.editor_snapshot().draft.is_none_or(|d| d.id != id))
+        })
+    }
+
+    // Commit can leave the visible values unchanged while retiring the draft's jobs.
+    fn renew_outputs(&mut self, cx: &mut Context<Self>) {
+        if self.obsolete(self.histogram.latest) {
+            self.request_histogram(cx);
+        }
+        if self.obsolete(self.jpeg_preview.latest) {
+            self.render_frame(cx);
+        }
+    }
+
     pub fn editor_snapshot(&self) -> Snapshot {
         self.editor.snapshot(DESKTOP)
     }
@@ -68,6 +97,9 @@ impl Viewport {
             && self.editor.commit(DESKTOP, d.id).is_ok()
         {
             self.end_gradient_drag();
+            self.jpeg_preview.end_draft(d.id, Some(d.updates), cx);
+            self.histogram.end_draft(d.id, Some(d.updates));
+            self.renew_outputs(cx);
             cx.notify();
         }
     }
@@ -80,7 +112,10 @@ impl Viewport {
             return false;
         }
         self.end_gradient_drag();
+        self.jpeg_preview.end_draft(d.id, None, cx);
+        self.histogram.end_draft(d.id, None);
         self.project_edit(d.document, cx);
+        self.renew_outputs(cx);
         true
     }
 }

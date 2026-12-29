@@ -10,7 +10,9 @@ use std::sync::Arc;
 use gpui::{App, Bounds, Context, Pixels, RenderImage, Task, point, px, size};
 use image::Frame;
 
-use super::{Camera, Viewport};
+use super::{Camera, Viewport, editing::DESKTOP};
+use crate::editor::TransactionId;
+use crate::editor::operations::{Completion, OperationId, Outcome, Work};
 use crate::engine::{histogram::Zones, levels::Levels};
 use mips::Mips;
 use tones::Tones;
@@ -20,6 +22,7 @@ pub(super) struct Preview {
     frame: Option<PreviewFrame>,
     mips: Arc<Mips>,
     requested: Option<Request>,
+    pub(super) latest: Option<OperationId>,
     tones: Option<Tones>,
     task: Option<Task<()>>,
 }
@@ -39,6 +42,7 @@ struct Request {
 
 /// Keep the overlay, its camera and the matching zoom-out fallback together.
 struct PreviewFrame {
+    draft: Option<(TransactionId, u64)>,
     request: Request,
     overlay: Arc<RenderImage>,
     overview: Option<Arc<RenderImage>>,
@@ -53,9 +57,23 @@ impl Preview {
     /// completion, when its photo ID prevents it from publishing stale pixels.
     pub(super) fn reset_source(&mut self, cx: &mut App) {
         self.requested = None;
+        self.latest = None;
         self.tones = None;
         self.mips = Arc::default();
         self.replace_frame(None, cx);
+    }
+
+    pub(super) fn end_draft(&mut self, id: TransactionId, committed: Option<u64>, cx: &mut App) {
+        if let Some(frame) = self.frame.as_mut()
+            && let Some((source, update)) = frame.draft
+            && source == id
+        {
+            if committed == Some(update) {
+                frame.draft = None;
+            } else {
+                self.replace_frame(None, cx);
+            }
+        }
     }
 
     fn replace_frame(&mut self, frame: Option<PreviewFrame>, cx: &mut App) {
@@ -138,9 +156,21 @@ impl Viewport {
                 extent: self.extent,
                 zones,
             });
-        if self.jpeg_preview.requested == request {
+        if self.jpeg_preview.requested == request && !self.obsolete(self.jpeg_preview.latest) {
             return;
         }
+        self.jpeg_preview.latest = if request.is_some() {
+            let Ok(id) = self.editor.request(DESKTOP, Work::Preview) else {
+                log::warn!("preview queue full");
+                return;
+            };
+            Some(id)
+        } else {
+            if let Some(id) = self.jpeg_preview.latest {
+                let _ = self.editor.cancel_operation(DESKTOP, id);
+            }
+            None
+        };
         self.jpeg_preview.request(request, cx);
         if self.jpeg_preview.task.is_none() {
             self.start_jpeg_preview(cx);
@@ -151,6 +181,8 @@ impl Viewport {
         let (Some(request), Some(jpeg)) = (self.jpeg_preview.requested, &self.jpeg) else {
             return;
         };
+        let Some(id) = self.jpeg_preview.latest else { return };
+        let Some(job) = self.editor.dispatch(id) else { return };
         let source = jpeg.image.clone();
         let size = jpeg.size;
         let mut tones = self.jpeg_preview.tones.take();
@@ -173,14 +205,21 @@ impl Viewport {
                 (request.mask.is_some() || request.levels != Levels::default())
                     .then(|| wrap(mips.overview(bytes, size, request)))
             });
-            (PreviewFrame { request, overlay: wrap(pixels), overview }, tones)
+            (PreviewFrame { draft: job.input.draft, request, overlay: wrap(pixels), overview }, tones)
         });
         self.jpeg_preview.task = Some(cx.spawn(async move |this, cx| {
             let (frame, tones) = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.jpeg_preview.task = None;
-                this.jpeg_preview.publish(frame, tones, cx);
-                if this.jpeg_preview.requested != Some(request) {
+                let accepted =
+                    matches!(this.editor.complete(job.attempt, Completion::Derived), Some(Outcome::Succeeded { .. }));
+                if accepted || this.editor.intermediate(job.attempt, this.jpeg_preview.latest) {
+                    this.jpeg_preview.publish(frame, tones, cx);
+                } else if this.jpeg_preview.requested.is_some_and(|next| next.same_samples(request)) {
+                    // Sampling is independent of the curve. Reuse it without displaying stale pixels.
+                    this.jpeg_preview.tones = tones;
+                }
+                if this.jpeg_preview.latest != Some(id) {
                     this.start_jpeg_preview(cx);
                 }
             });

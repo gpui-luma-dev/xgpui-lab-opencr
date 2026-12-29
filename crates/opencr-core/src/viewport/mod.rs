@@ -525,6 +525,9 @@ impl Viewport {
     /// Decode on the background executor, then install the photo on this thread.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
+        if let Some(id) = self.histogram.latest {
+            let _ = self.editor.cancel_operation(editing::DESKTOP, id);
+        }
         self.histogram.invalidate_photo();
         self.original.clear(cx);
         self.state = State::Loading(name.clone());
