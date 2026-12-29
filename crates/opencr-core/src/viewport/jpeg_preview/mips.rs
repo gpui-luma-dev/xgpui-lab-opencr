@@ -18,14 +18,7 @@ pub(super) struct Sampler<'a> {
 
 impl Mips {
     // Supply the whole photo under a cropped preview during zoom-out.
-    pub fn overview(
-        &self,
-        bytes: &[u8],
-        [w, h]: [u32; 2],
-        table: &[u8; 256],
-        grayscale: bool,
-        clipping: bool,
-    ) -> image::RgbaImage {
+    pub fn overview(&self, bytes: &[u8], [w, h]: [u32; 2], request: super::Request) -> image::RgbaImage {
         let source = Raster::from_raw(w, h, bytes).expect("decoded JPEG");
         let chain = self.chain(&source);
         let i = (0..chain.levels().len()).find(|i| chain.width().max(chain.height()) >> i <= 640).unwrap();
@@ -35,15 +28,18 @@ impl Mips {
             chain.levels()[i].clone(),
         )
         .expect("validated mip dimensions");
-        let tone = if grayscale {
+        let table = request.levels.table();
+        let ramp = crate::engine::gradient::Ramp::new(request.mask, [pixels.width(), pixels.height()]);
+        let tone = if request.grayscale {
             crate::engine::histogram::jpeg_gray
         } else {
             crate::engine::histogram::luma_bin
         };
-        for pixel in pixels.pixels_mut() {
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
             let [b, g, r, _] = pixel.0;
-            let gray = table[tone(r.into(), g.into(), b.into())];
-            *pixel = Rgba(super::render::warning(gray, clipping).unwrap_or([gray, gray, gray, 255]));
+            let gray =
+                table[ramp.expose(tone(r.into(), g.into(), b.into()), ramp.weight(x as f32 + 0.5, y as f32 + 0.5))];
+            *pixel = Rgba(super::render::warning(gray, request.clipping).unwrap_or([gray, gray, gray, 255]));
         }
         pixels
     }

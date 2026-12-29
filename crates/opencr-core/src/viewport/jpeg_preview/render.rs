@@ -30,7 +30,7 @@ impl Request {
         cache: &mut Option<Tones>,
         mips: &Mips,
     ) -> RgbaImage {
-        let adjusted = self.levels != Levels::default();
+        let adjusted = self.mask.is_some() || self.levels != Levels::default();
         let [w, h] = preview_size(self.extent, self.needs_tones());
         let mut pixels = RgbaImage::new(w, h);
         if self.needs_tones() {
@@ -38,11 +38,26 @@ impl Request {
                 Tones::sample(bgra, [width, height], self.camera, self.extent, [w, h], self.grayscale)
             });
             let table = Tones::table(self.levels);
+            let ramp = crate::engine::gradient::Ramp::new(self.mask, [width, height]);
+            let step = [
+                self.extent[0] as f32 / w as f32 / self.camera.zoom,
+                self.extent[1] as f32 / h as f32 / self.camera.zoom,
+            ];
             for (i, (tone, pixel)) in tones.iter().zip(pixels.chunks_exact_mut(4)).enumerate() {
-                let Some(gray) = tone.map(|index| table[index]) else {
-                    continue;
-                };
-                if let Some(color) = warning(gray, self.clipping) {
+                let Some(index) = tone else { continue };
+                let mut weight = 0.;
+                let mut gray = table[index];
+                if self.mask.is_some() {
+                    let x = self.camera.center[0] + ((i as u32 % w) as f32 + 0.5 - w as f32 * 0.5) * step[0];
+                    let y = self.camera.center[1] + ((i as u32 / w) as f32 + 0.5 - h as f32 * 0.5) * step[1];
+                    weight = ramp.weight(x, y);
+                    gray = table[Tones::exposed_index(index, ramp, weight)];
+                }
+                if self.preview {
+                    let alpha = weight * 0.55;
+                    let dim = (gray as f32 * (1. - alpha)).round() as u8;
+                    pixel.copy_from_slice(&[dim, dim, dim.saturating_add((255. * alpha).round() as u8), 255]);
+                } else if let Some(color) = warning(gray, self.clipping) {
                     pixel.copy_from_slice(&color);
                 } else if self.zones.bits() != 0
                     && (i as u32 % w + i as u32 / w).is_multiple_of(STRIPE_SPACING)

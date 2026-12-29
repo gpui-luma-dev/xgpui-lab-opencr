@@ -116,6 +116,7 @@ impl Workspace {
     fn panel_body(&self, id: PanelId, chrome: &LumaChrome, cx: &Context<Self>) -> impl IntoElement {
         let body = div().flex_1().min_h_0().p(px(12.0));
         match id {
+            PanelId::Masks => body.child(self.masks.view(chrome, self.viewport.read(cx))),
             PanelId::Adjustments => body.child(self.basic.view(chrome, self.viewport.read(cx).levels().basic())),
             PanelId::Levels => body.child(self.levels.view(chrome, cx)),
             PanelId::Histogram => {

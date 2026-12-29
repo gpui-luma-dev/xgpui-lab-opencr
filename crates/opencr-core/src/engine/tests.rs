@@ -399,3 +399,26 @@ fn clipping_warnings_follow_levels_only_on_the_edited_side() {
         assert_eq!(histogram(&develop, adjust), counts);
     }
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn linear_mask_exposes_only_selected_pixels_and_preview_is_display_only() {
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.18)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let before = draw(&develop, &view);
+    view.adjust.linear_mask = Some(super::gradient::LinearMask { exposure: 1., ..Default::default() });
+    let edited = draw(&develop, &view);
+    let top = 16 * 128 + 64;
+    let bottom = 112 * 128 + 64;
+    assert!(edited[top][0] > before[top][0]);
+    assert_eq!(edited[bottom], before[bottom]);
+    let counts = histogram(&develop, view.adjust);
+    assert_ne!(counts, histogram(&develop, adjust));
+    develop.preview_gradient = true;
+    let preview = draw(&develop, &view);
+    assert!(preview[top][0] > preview[top][1]);
+    assert_eq!(preview[bottom], before[bottom]);
+    assert_eq!(counts, histogram(&develop, view.adjust));
+}

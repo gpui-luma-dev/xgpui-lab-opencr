@@ -873,3 +873,58 @@ fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
     click(&mut cx, "contrast-reset");
     assert_eq!(state(&mut cx), original);
 }
+
+#[test]
+fn linear_mask_can_be_drawn_inverted_and_removed() {
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |v, cx| {
+                v.pretend_image([1200, 800]);
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.simulate_resize(size(px(1350.), px(850.)));
+    cx.run_until_parked();
+    click(&mut cx, "tool-mask");
+    click(&mut cx, "mask-add");
+    let [a, b] = window
+        .update(&mut cx, |this, _, cx| {
+            [[0.3, 0.5], [0.7, 0.5]].map(|p| this.viewport.read(cx).window_point(p).unwrap())
+        })
+        .unwrap();
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                let v = this.viewport.read(cx);
+                (v.adjustments().linear_mask, v.editing_gradient())
+            })
+            .unwrap()
+    };
+    let drawn = state(&mut cx).0.unwrap();
+    assert!((drawn.full[0] - 0.3).abs() < 0.01 && (drawn.clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
+    let moved = a + gpui::point(px(0.), px(40.));
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(state(&mut cx).0.unwrap().full[1] > 0.5);
+    let slider = cx.debug_bounds("mask-exposure").unwrap();
+    cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(state(&mut cx).0.unwrap().exposure > 0.);
+    click(&mut cx, "mask-invert");
+    assert_eq!(state(&mut cx).0.unwrap().full, drawn.clear);
+    click(&mut cx, "mask-done");
+    assert!(!state(&mut cx).1);
+    click(&mut cx, "mask-edit");
+    assert!(state(&mut cx).1);
+    click(&mut cx, "mask-remove");
+    assert_eq!(state(&mut cx), (None, false));
+}

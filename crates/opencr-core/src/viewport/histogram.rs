@@ -110,8 +110,15 @@ impl Viewport {
             // Share the decoded frame. Never copy or decode the full image for the plot.
             let image = jpeg.image.clone();
             let grayscale = self.jpeg_grayscale();
+            let width = jpeg.size[0] as usize;
+            let ramp = crate::engine::gradient::Ramp::new(self.shown_adjustments().linear_mask, jpeg.size);
             cx.background_executor().spawn(async move {
-                Ok(Histogram::sample_bgra(image.as_bytes(0).expect("decoded JPEG has one frame"), grayscale))
+                Ok(Histogram::sample_bgra(
+                    image.as_bytes(0).expect("decoded JPEG has one frame"),
+                    grayscale,
+                    width,
+                    ramp,
+                ))
             })
         } else if let Some(develop) = &self.develop {
             let job = match develop.start_histogram(self.shown_adjustments()) {

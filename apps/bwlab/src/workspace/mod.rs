@@ -1,6 +1,7 @@
 //! The window: a top bar over the work area, where the photo sits between the panel columns, with
 //! the toolbar and presets tray under it. Full screen shows the photo alone, on black.
 mod basic;
+mod masks;
 mod controls;
 mod hosts;
 mod move_handle;
@@ -88,6 +89,7 @@ pub(crate) struct Workspace {
     zones: Entity<ZoneSystem>,
     levels: LevelsEditor,
     basic: basic::Basic,
+    masks: masks::Masks,
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
@@ -142,7 +144,9 @@ impl Workspace {
         });
         cx.observe(&viewport, |this, viewport, cx| {
             let v = viewport.read(cx);
+            let mask = v.adjustments().linear_mask;
             this.basic.sync(v.has_image(), v.levels().basic(), cx);
+            this.masks.sync(mask, cx);
             cx.notify();
         })
         .detach();
@@ -158,6 +162,7 @@ impl Workspace {
         })
         .detach();
         let workspace = Self {
+            masks: masks::Masks::new(&look, cx),
             basic: basic::Basic::new(&look, cx),
             levels: LevelsEditor::new(&look, &viewport, cx),
             zones,
@@ -220,6 +225,9 @@ impl Workspace {
             Default::default()
         };
         self.viewport.update(cx, |view, cx| {
+            if !visible(PanelId::Masks) {
+                view.edit_gradient(false, cx);
+            }
             view.set_histogram_visible(zones || visible(PanelId::Histogram) || visible(PanelId::Levels), cx);
             view.set_zone_mask(mask, cx);
             view.set_original_visible(visible(PanelId::OriginalImage), cx);

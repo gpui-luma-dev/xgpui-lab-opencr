@@ -97,6 +97,22 @@ impl Controls {
             .enumerate()
             .map(|(index, (id, icon))| {
                 let button = icon_button(id, icon, look);
+                if id == "tool-mask" {
+                    return button
+                        .on_activate(cx, |this: &mut Workspace, cx| {
+                            this.change(cx, |layout| {
+                                layout.set_hidden(PanelId::Masks, false);
+                                if layout.panel(PanelId::Masks).collapsed {
+                                    layout.toggle_collapsed(PanelId::Masks);
+                                }
+                            });
+                            for host in &this.hosts {
+                                host.reveal(PanelId::Masks, cx);
+                            }
+                            this.sync_panels_menu(cx);
+                        })
+                        .spawn(cx);
+                }
                 if id != "tool-compare" {
                     return button.enabled(id != "tool-pan").spawn(cx);
                 }
@@ -263,7 +279,7 @@ pub(super) fn icon_button(id: impl Into<SharedString>, icon: Icon, look: &Look) 
         })
 }
 
-fn text_button(id: &'static str, label: &'static str, look: &Look) -> radix::Button {
+pub(super) fn text_button(id: &'static str, label: &'static str, look: &Look) -> radix::Button {
     radix::Button::new(id)
         .look(look)
         .outline()

@@ -6,6 +6,8 @@ fn levels_preserves_one_pixel_detail_on_a_retina_viewport() {
     let mut levels = Levels::default();
     levels.move_to(crate::engine::levels::Handle::Shadows, 0.32);
     let request = Request {
+        mask: None,
+        preview: false,
         levels,
         grayscale: true,
         clipping: false,
@@ -79,6 +81,8 @@ fn jpeg_stripes_follow_selected_tones_and_camera_without_marking_the_surround() 
     zones.toggle(4);
     zones.toggle(6);
     let mut request = Request {
+        mask: None,
+        preview: false,
         levels: Levels::default(),
         grayscale: true,
         clipping: false,
@@ -113,6 +117,8 @@ fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
     let mut levels = Levels::default();
     levels.move_to(crate::engine::levels::Handle::Black, 0.1);
     let original = Request {
+        mask: None,
+        preview: false,
         levels,
         grayscale: true,
         clipping: false,
@@ -142,6 +148,8 @@ fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
     use crate::engine::levels::Handle;
     let photo: Vec<u8> = [0, 1, 128, 254, 255].into_iter().flat_map(|v| [v, v, v, 255]).collect();
     let mut request = Request {
+        mask: None,
+        preview: false,
         levels: Levels::default(),
         grayscale: true,
         clipping: true,
@@ -170,9 +178,43 @@ fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
     request.levels.move_to(Handle::White, 0.9);
     let edited = render(request, &mut cache);
     assert_eq!(edited, [blue, blue, [128, 128, 128, 255], red, red]);
-    let cover = mips.overview(&photo, [5, 1], &request.levels.table(), true, true);
+    let cover = mips.overview(&photo, [5, 1], request);
     assert_eq!(cover.pixels().map(|p| p.0).collect::<Vec<_>>(), edited);
     request.extent = [7, 1];
     let wide = render(request, &mut None);
     assert_eq!((wide[0], wide[6]), ([0; 4], [0; 4]));
+}
+
+#[test]
+fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
+    use crate::engine::{
+        gradient::{LinearMask, Ramp},
+        histogram::Histogram,
+    };
+    let photo = RgbaImage::from_pixel(1, 4, Rgba([100, 100, 100, 255]));
+    let mut request = Request {
+        mask: Some(LinearMask { exposure: 1., ..Default::default() }),
+        preview: false,
+        levels: Levels::default(),
+        grayscale: true,
+        clipping: false,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [0.5, 2.], zoom: 1. },
+        extent: [1, 4],
+        zones: Zones::default(),
+    };
+    let mut cache = None;
+    let edited = request.render(&photo, [1, 4], &mut cache, &Mips::default());
+    let values: Vec<_> = edited.pixels().map(|p| p[0]).collect();
+    assert_eq!(values[3], 100);
+    assert!(values.windows(2).all(|p| p[0] > p[1]));
+    let counts = Histogram::sample_bgra(&photo, true, 1, Ramp::new(request.mask, [1, 4]));
+    for v in values {
+        assert_eq!(counts.channels[3][v as usize], 1);
+    }
+    request.preview = true;
+    let preview = request.render(&photo, [1, 4], &mut cache, &Mips::default());
+    let top = preview.get_pixel(0, 0);
+    assert!(top[2] > top[1]);
+    assert_eq!(preview.get_pixel(0, 3), edited.get_pixel(0, 3));
 }

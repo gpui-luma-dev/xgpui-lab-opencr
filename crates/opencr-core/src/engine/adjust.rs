@@ -141,9 +141,10 @@ pub struct Adjustments {
     /// The scene illuminant the image is balanced for. Raising it warms the image.
     pub temperature: f32,
     pub tint: f32,
-    /// Parts of the photo picked by hue, each with its own edits, applied after the global ones.
+    pub linear_mask: Option<super::gradient::LinearMask>,
     /// The spatial canvas's key light: a radial local adjustment.
     pub key_light: KeyLight,
+    /// Parts of the photo picked by hue, each with its own edits.
     pub targets: [Option<ColorTarget>; MAX_TARGETS],
 }
 
@@ -170,6 +171,7 @@ impl Default for Adjustments {
             lens_correction: true,
             temperature: 6500.0,
             tint: 0.0,
+            linear_mask: None,
             key_light: KeyLight::default(),
             targets: [None; MAX_TARGETS],
         }

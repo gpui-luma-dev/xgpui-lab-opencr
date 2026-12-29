@@ -53,6 +53,7 @@ struct View {
     // w: 1 to dim what lies outside the shown mask (the X-ray), not only outline it.
     target_info: vec4<f32>,
     display_to_lms: mat3x3<f32>, // linear Display P3 to Oklab's LMS
+    gradient: vec4<f32>, // coverage plane in working pixels, then extra gain
     levels: array<vec4<f32>, 64>, // 256 encoded tones, all zero when bypassed
 }
 
@@ -494,6 +495,10 @@ fn image_position(q: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(dot(view.frame_matrix.xy, q), dot(view.frame_matrix.zw, q)) + view.frame_offset.xy;
 }
 
+fn gradient_weight(p: vec2<f32>) -> f32 {
+    return clamp(dot(view.gradient.xyz, vec3<f32>(p, 1.0)), 0.0, 1.0);
+}
+
 // The scene-referred pixel at working-image position `p`, for a pixel covering `footprint` image
 // pixels: white balance, exposure, dehaze and local contrast.
 fn scene_at(p: vec2<f32>, footprint: f32) -> vec3<f32> {
@@ -503,7 +508,7 @@ fn scene_at(p: vec2<f32>, footprint: f32) -> vec3<f32> {
     if (view.presence.x != 0.0 || view.presence.y != 0.0) {
         scene *= detail_gain(warp_source(p, 1u), footprint);
     }
-    return scene;
+    return scene * (1.0 + gradient_weight(p) * view.gradient.w);
 }
 
 // The vignette, on the displayed color at result position `q`: toward the cropped frame's edges, an

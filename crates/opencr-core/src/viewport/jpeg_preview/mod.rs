@@ -26,6 +26,8 @@ pub(super) struct Preview {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
+    mask: Option<crate::engine::gradient::LinearMask>,
+    preview: bool,
     levels: Levels,
     grayscale: bool,
     clipping: bool,
@@ -116,11 +118,18 @@ impl Viewport {
         clipping: bool,
         cx: &mut Context<Self>,
     ) {
+        let preview = self.editing_gradient();
+        let mask = self.shown_adjustments().linear_mask.filter(|m| preview || m.exposure != 0.);
         let request = self
             .jpeg
             .as_ref()
-            .filter(|_| (clipping || zones.bits() != 0 || levels != Levels::default()) && !self.extent.contains(&0))
+            .filter(|_| {
+                (mask.is_some() || clipping || zones.bits() != 0 || levels != Levels::default())
+                    && !self.extent.contains(&0)
+            })
             .map(|jpeg| Request {
+                mask,
+                preview,
                 levels,
                 grayscale: self.jpeg_grayscale(),
                 clipping,
@@ -150,16 +159,19 @@ impl Viewport {
             .jpeg_preview
             .frame
             .as_ref()
-            .filter(|frame| frame.request.levels == request.levels && frame.request.clipping == request.clipping)
+            .filter(|frame| {
+                frame.request.mask == request.mask
+                    && frame.request.levels == request.levels
+                    && frame.request.clipping == request.clipping
+            })
             .and_then(|frame| frame.overview.clone());
         let worker = cx.background_executor().spawn(async move {
             let bytes = source.as_bytes(0).expect("JPEG frame");
             let wrap = |pixels| Arc::new(RenderImage::new([Frame::new(pixels)]));
             let pixels = request.render(bytes, size, &mut tones, &mips);
             let overview = cached_overview.or_else(|| {
-                (request.levels != Levels::default()).then(|| {
-                    wrap(mips.overview(bytes, size, &request.levels.table(), request.grayscale, request.clipping))
-                })
+                (request.mask.is_some() || request.levels != Levels::default())
+                    .then(|| wrap(mips.overview(bytes, size, request)))
             });
             (PreviewFrame { request, overlay: wrap(pixels), overview }, tones)
         });
@@ -178,7 +190,7 @@ impl Viewport {
 
 impl Request {
     fn needs_tones(self) -> bool {
-        self.clipping || self.levels != Levels::default()
+        self.mask.is_some() || self.clipping || self.levels != Levels::default()
     }
 
     fn same_adjusted_source(self, other: Self) -> bool {
@@ -190,6 +202,8 @@ impl Request {
     fn can_display(self, other: Self) -> bool {
         self == other
             || (self.same_adjusted_source(other)
+                && self.preview == other.preview
+                && self.mask.is_some() == other.mask.is_some()
                 && self.zones == other.zones
                 && self.clipping == other.clipping
                 && (self.levels == Levels::default()) == (other.levels == Levels::default()))

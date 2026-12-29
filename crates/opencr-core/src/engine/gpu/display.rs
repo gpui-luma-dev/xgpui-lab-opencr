@@ -46,6 +46,7 @@ pub(super) struct ViewParams {
     pub(super) targets: [[f32; 4]; TARGET_STRIDE * (MAX_TARGETS + 1)],
     pub(super) target_info: [f32; 4],
     pub(super) display_to_lms: [[f32; 4]; 3],
+    gradient: [f32; 4],
     levels: [[f32; 4]; 64],
 }
 
@@ -316,6 +317,7 @@ impl Develop {
                 ]
             },
             display_to_lms: color::wgsl_matrix(mask::display_to_lms())?,
+            gradient: adjust.linear_mask.map_or([0.; 4], |m| m.projection(frame.size, |p| frame.source(p))),
             levels: [[0.; 4]; 64],
         })
     }
@@ -433,8 +435,10 @@ impl Develop {
         let mut params = Self::view_params(loaded, view)?;
         let split = if display { self.split } else { None };
         if display {
-            // Bits 0..10 select zones. Bit 11 enables endpoint warnings on the edited side.
-            let flags = self.zone_mask.bits() | (u16::from(self.clipping_warnings) << 11);
+            // Bits 0..10 select zones. Bits 11 and 12 show clipping and the gradient.
+            let flags = self.zone_mask.bits()
+                | (u16::from(self.clipping_warnings) << 11)
+                | (u16::from(self.preview_gradient) << 12);
             params.display_luma[3] = f32::from(flags);
             if let Some((_, lut)) = &self.levels {
                 params.levels.as_flattened_mut().copy_from_slice(lut);
