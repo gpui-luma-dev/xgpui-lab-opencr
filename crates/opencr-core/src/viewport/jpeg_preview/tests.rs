@@ -159,6 +159,13 @@ fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
     let blue = [255, 0, 0, 255];
     let red = [0, 0, 255, 255];
     assert_eq!(render(request, &mut cache), [blue, [0; 4], [0; 4], [0; 4], red]);
+    request.levels = request
+        .levels
+        .with_basic(crate::engine::levels::BasicAdjustments { brightness: 50, ..Default::default() });
+    let bright = render(request, &mut cache);
+    assert_eq!(bright[3], red, "brightness should clip the near-white sample");
+    assert_ne!(bright[2], red);
+    request.levels = Levels::default();
     request.levels.move_to(Handle::Black, 0.1);
     request.levels.move_to(Handle::White, 0.9);
     let edited = render(request, &mut cache);

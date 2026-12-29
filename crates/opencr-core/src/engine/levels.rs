@@ -64,11 +64,28 @@ impl BasicAdjustments {
         let x = tone.clamp(0., 1.) * 4.;
         let i = (x as usize).min(3);
         let t = x - i as f32;
-        let weight = t * t * (3. - 2. * t);
+        let smooth = |t: f32| t * t * (3. - 2. * t);
+        let weight = smooth(t);
         let offset = percent(offsets[i]) * (1. - weight) + percent(offsets[i + 1]) * weight;
-        let y = (x * 0.25 + 0.08 * offset).clamp(0., 1.);
-        // Global brightness rolls off toward black and white, preserving both endpoints.
-        self.contrast.apply(y + 0.8 * percent(self.brightness) * y * (1. - y))
+
+        // Add progressively more gain toward the clipping end of each slider.
+        // Both ramps rise with input tone, so they cannot reverse tone order.
+        let (distance, region, endpoint, sign) = if x >= 2. {
+            (x - 2., self.highlights, self.whites, 1.)
+        } else {
+            (2. - x, self.shadows, self.blacks, -1.)
+        };
+        let outward = |value| (sign * percent(value)).max(0.).powi(3);
+        let push = 0.18 * outward(region) * smooth(distance * 0.5)
+            + 0.10 * outward(endpoint) * smooth((distance - 1.).max(0.));
+        let y = (x * 0.25 + 0.08 * offset + sign * push).clamp(0., 1.);
+
+        // Retain the gentle response near zero. The cubic term can drive
+        // highlights past white or shadows below black at stronger settings.
+        let b = percent(self.brightness);
+        let gain = if b >= 0. { y } else { 1. - y };
+        let light = y + 0.8 * b * y * (1. - y) + 0.5 * b.powi(3) * gain;
+        self.contrast.apply(light.clamp(0., 1.))
     }
 }
 
@@ -253,6 +270,32 @@ mod tests {
     }
 
     #[test]
+    fn light_sliders_can_clip_detail_before_the_endpoints() {
+        let levels = |basic| Levels::default().with_basic(basic);
+        let bright = levels(BasicAdjustments { brightness: 100, ..Default::default() });
+        let dark = levels(BasicAdjustments { brightness: -100, ..Default::default() });
+        assert_eq!(bright.float_table()[160], 1.);
+        assert_eq!(dark.float_table()[95], 0.);
+        assert!(bright.table()[128] < 255 && dark.table()[127] > 0);
+        let half = levels(BasicAdjustments { brightness: 50, ..Default::default() });
+        assert!(half.table()[220] < 255 && half.table()[240] == 255);
+        let input = Histogram { channels: [[1; BINS]; 4] };
+        assert!(bright.remap(&input).channels[3][255] >= 96);
+        assert!(dark.remap(&input).channels[3][0] >= 96);
+
+        let highlights = levels(BasicAdjustments { highlights: 100, ..Default::default() });
+        let shadows = levels(BasicAdjustments { shadows: -100, ..Default::default() });
+        assert_eq!(highlights.float_table()[210], 1.);
+        assert_eq!(shadows.float_table()[45], 0.);
+        assert_eq!(highlights.table()[96], 96);
+        assert_eq!(shadows.table()[159], 159);
+        let ends = levels(BasicAdjustments { whites: 100, blacks: -100, ..Default::default() });
+        assert_eq!(ends.float_table()[230], 1.);
+        assert_eq!(ends.float_table()[25], 0.);
+        assert_eq!(ends.table()[128], 128);
+    }
+
+    #[test]
     fn basic_extremes_preserve_order_and_histogram_counts() {
         for bits in 0..64 {
             let sign = |mask| if bits & mask == 0 { -100 } else { 100 };
@@ -301,8 +344,10 @@ mod tests {
         .enumerate()
         {
             let mut expected = tones;
-            expected[index] += 0.08;
-            assert_eq!(tones.map(|x| basic.apply(x)), expected);
+            expected[index] += if index == 2 { 0.17 } else { 0.08 };
+            for (tone, target) in tones.into_iter().zip(expected) {
+                assert!((basic.apply(tone) - target).abs() < 1e-6);
+            }
         }
         let darken = BasicAdjustments { brightness: -50, ..Default::default() };
         assert!(tones.iter().all(|&x| darken.apply(x) < x));
