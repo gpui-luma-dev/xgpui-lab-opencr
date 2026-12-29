@@ -118,7 +118,7 @@ impl Viewport {
         clipping: bool,
         cx: &mut Context<Self>,
     ) {
-        let preview = self.editing_gradient();
+        let preview = self.gradient_overlay_visible();
         let mask = self.shown_adjustments().linear_mask.filter(|m| preview || m.exposure != 0.);
         let request = self
             .jpeg

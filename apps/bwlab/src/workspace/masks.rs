@@ -12,6 +12,8 @@ pub(super) struct Masks {
     add: Entity<Button>,
     edit: Entity<Button>,
     done: Entity<Button>,
+    show: Entity<Button>,
+    hide: Entity<Button>,
     invert: Entity<Button>,
     remove: Entity<Button>,
     exposure: Slider,
@@ -36,7 +38,18 @@ impl Masks {
         };
         let edit = toggle("mask-edit", "Edit", true);
         let done = toggle("mask-done", "Done", false);
+        let mut overlay = |id, label, visible| {
+            text_button(id, label, look)
+                .size(radix::ButtonSize::One)
+                .on_activate(cx, move |this: &mut Workspace, cx| {
+                    this.viewport.update(cx, |v, cx| v.set_gradient_overlay(visible, cx));
+                })
+                .spawn(cx)
+        };
+        let show = overlay("mask-show", "Show mask", true);
+        let hide = overlay("mask-hide", "Hide mask", false);
         let invert = text_button("mask-invert", "Invert", look)
+            .size(radix::ButtonSize::One)
             .on_activate(cx, |this: &mut Workspace, cx| {
                 this.viewport.update(cx, |v, cx| {
                     if let Some(mut mask) = v.adjustments().linear_mask {
@@ -47,6 +60,7 @@ impl Masks {
             })
             .spawn(cx);
         let remove = text_button("mask-remove", "Remove", look)
+            .size(radix::ButtonSize::One)
             .on_activate(cx, |this: &mut Workspace, cx| {
                 this.viewport.update(cx, |v, cx| v.set_linear_mask(None, cx));
             })
@@ -65,7 +79,7 @@ impl Masks {
                 });
             })
             .spawn(cx);
-        Self { add, edit, done, invert, remove, exposure }
+        Self { add, edit, done, show, hide, invert, remove, exposure }
     }
 
     pub fn sync(&self, mask: Option<LinearMask>, cx: &mut App) {
@@ -93,13 +107,20 @@ impl Masks {
         }))
         .child(div().flex().justify_between().child("Exposure").child(format!("{:+.1} EV", mask.exposure)))
         .child(div().debug_selector(|| "mask-exposure".into()).child(self.exposure.clone()))
-        .child(div().flex().gap(px(8.)).child(self.invert.clone()).child(self.remove.clone()))
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(if v.gradient_overlay_visible() {
+                    self.hide.clone()
+                } else {
+                    self.show.clone()
+                })
+                .child(self.invert.clone())
+                .child(self.remove.clone()),
+        )
         .when(editing, |body| {
-            body.child(
-                div()
-                    .text_color(chrome.muted_text)
-                    .child("Drag to draw, or move either handle. Red shows the selected area."),
-            )
+            body.child(div().text_color(chrome.muted_text).child("Drag to draw, or move either handle."))
         })
     }
 }

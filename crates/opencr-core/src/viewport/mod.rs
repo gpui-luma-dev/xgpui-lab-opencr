@@ -637,7 +637,7 @@ impl Viewport {
         let clipping = self.clipping_warnings && !self.show_original;
         self.refresh_jpeg_preview(levels, zones, clipping, cx);
         let adjust = self.drawn_adjustments();
-        let preview_gradient = self.editing_gradient();
+        let preview_gradient = self.gradient_overlay_visible();
         let split = self.divider().map(|divider| divider.physical(self.scale));
         let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
             return;

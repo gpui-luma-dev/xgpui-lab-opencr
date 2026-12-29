@@ -5,6 +5,7 @@ use crate::engine::gradient::LinearMask;
 #[derive(Default)]
 pub(super) struct Editor {
     active: bool,
+    overlay: bool,
     drag: Option<Drag>,
 }
 
@@ -20,8 +21,21 @@ impl Viewport {
     }
 
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.gradient.active != active {
-            self.gradient = Editor { active, drag: None };
+        if self.gradient.active != active || (!active && self.gradient.overlay) {
+            self.gradient = Editor { active, overlay: active, drag: None };
+            self.render_frame(cx);
+            cx.notify();
+        }
+    }
+
+    /// The overlay is display-only and can be toggled independently of the handles.
+    pub fn gradient_overlay_visible(&self) -> bool {
+        self.gradient.overlay && self.adjust.linear_mask.is_some() && !self.show_original
+    }
+
+    pub fn set_gradient_overlay(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.gradient.overlay != visible && self.adjust.linear_mask.is_some() {
+            self.gradient.overlay = visible;
             self.render_frame(cx);
             cx.notify();
         }

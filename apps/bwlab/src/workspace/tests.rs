@@ -909,6 +909,9 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     };
     let drawn = state(&mut cx).0.unwrap();
     assert!((drawn.full[0] - 0.3).abs() < 0.01 && (drawn.clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
+    click(&mut cx, "mask-hide");
+    assert_eq!(state(&mut cx), (Some(drawn), true));
+    assert!(cx.debug_bounds("mask-show").is_some());
     let moved = a + gpui::point(px(0.), px(40.));
     cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
@@ -919,10 +922,17 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
     cx.run_until_parked();
     assert!(state(&mut cx).0.unwrap().exposure > 0.);
+    let exposed = state(&mut cx);
+    click(&mut cx, "mask-show");
+    assert_eq!(state(&mut cx), exposed);
+    assert!(cx.debug_bounds("mask-hide").is_some());
     click(&mut cx, "mask-invert");
     assert_eq!(state(&mut cx).0.unwrap().full, drawn.clear);
     click(&mut cx, "mask-done");
     assert!(!state(&mut cx).1);
+    click(&mut cx, "mask-show");
+    assert!(!state(&mut cx).1);
+    click(&mut cx, "mask-hide");
     click(&mut cx, "mask-edit");
     assert!(state(&mut cx).1);
     click(&mut cx, "mask-remove");
