@@ -53,7 +53,8 @@ struct View {
     // w: 1 to dim what lies outside the shown mask (the X-ray), not only outline it.
     target_info: vec4<f32>,
     display_to_lms: mat3x3<f32>, // linear Display P3 to Oklab's LMS
-    gradient: vec4<f32>, // coverage plane in working pixels, then extra gain
+    gradient: vec4<f32>, // first projection row and extra gain
+    radial: vec4<f32>, // second row and signed (1 + feather), zero for linear
     levels: array<vec4<f32>, 64>, // 256 encoded tones, all zero when bypassed
 }
 
@@ -496,7 +497,13 @@ fn image_position(q: vec2<f32>) -> vec2<f32> {
 }
 
 fn gradient_weight(p: vec2<f32>) -> f32 {
-    return clamp(dot(view.gradient.xyz, vec3<f32>(p, 1.0)), 0.0, 1.0);
+    let u = dot(view.gradient.xyz, vec3<f32>(p, 1.0));
+    let edge = view.radial.w;
+    if (edge == 0.0) { return clamp(u, 0.0, 1.0); }
+    let v = dot(view.radial.xyz, vec3<f32>(p, 1.0));
+    let feather = max(abs(edge) - 1.0, 1e-6);
+    let weight = smoothstep(0.0, feather, 1.0 - length(vec2<f32>(u, v)));
+    return select(weight, 1.0 - weight, edge < 0.0);
 }
 
 // The scene-referred pixel at working-image position `p`, for a pixel covering `footprint` image

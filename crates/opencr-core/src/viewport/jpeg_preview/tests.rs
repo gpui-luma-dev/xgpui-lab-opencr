@@ -188,12 +188,12 @@ fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
 #[test]
 fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
     use crate::engine::{
-        gradient::{LinearMask, Ramp},
+        gradient::{GradientMask, Ramp},
         histogram::Histogram,
     };
     let photo = RgbaImage::from_pixel(1, 4, Rgba([100, 100, 100, 255]));
     let mut request = Request {
-        mask: Some(LinearMask { exposure: 1., ..Default::default() }),
+        mask: Some(GradientMask { exposure: 1., ..Default::default() }),
         preview: false,
         levels: Levels::default(),
         grayscale: true,
@@ -217,4 +217,31 @@ fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
     let top = preview.get_pixel(0, 0);
     assert!(top[2] > top[1]);
     assert_eq!(preview.get_pixel(0, 3), edited.get_pixel(0, 3));
+}
+
+#[test]
+fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
+    use crate::engine::gradient::{GradientMask, Shape, Ellipse};
+    let photo = RgbaImage::from_pixel(9, 9, Rgba([100, 100, 100, 255]));
+    let mut request = Request {
+        mask: Some(GradientMask { shape: Shape::Radial(Ellipse::default()), exposure: 1. }),
+        preview: false,
+        levels: Levels::default(),
+        grayscale: true,
+        clipping: false,
+        photo: gpui::ImageId(1),
+        camera: Camera { center: [4.5, 4.5], zoom: 1. },
+        extent: [9, 9],
+        zones: Zones::default(),
+    };
+    let render = |r: Request| r.render(&photo, [9, 9], &mut None, &Mips::default());
+    let edited = render(request);
+    assert!(edited.get_pixel(4, 4)[0] > 100);
+    assert_eq!(edited.get_pixel(7, 4)[0], 100);
+    request.camera.zoom = 2.;
+    assert!(render(request).get_pixel(7, 4)[0] > 100);
+    request.mask.as_mut().unwrap().invert();
+    let inverted = render(request);
+    assert_eq!(inverted.get_pixel(4, 4)[0], 100);
+    assert!(inverted.get_pixel(0, 0)[0] > 100);
 }

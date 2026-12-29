@@ -903,12 +903,19 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
         window
             .update(cx, |this, _, cx| {
                 let v = this.viewport.read(cx);
-                (v.adjustments().linear_mask, v.editing_gradient())
+                (v.adjustments().gradient_mask, v.editing_gradient())
             })
             .unwrap()
     };
+    let endpoints = |mask: opencr_core::engine::gradient::GradientMask| {
+        let opencr_core::engine::gradient::Shape::Linear { full, clear } = mask.shape else {
+            panic!("expected linear gradient")
+        };
+        (full, clear)
+    };
     let drawn = state(&mut cx).0.unwrap();
-    assert!((drawn.full[0] - 0.3).abs() < 0.01 && (drawn.clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
+    let (full, clear) = endpoints(drawn);
+    assert!((full[0] - 0.3).abs() < 0.01 && (clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
     click(&mut cx, "mask-hide");
     assert_eq!(state(&mut cx), (Some(drawn), true));
     assert!(cx.debug_bounds("mask-show").is_some());
@@ -917,7 +924,7 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    assert!(state(&mut cx).0.unwrap().full[1] > 0.5);
+    assert!(endpoints(state(&mut cx).0.unwrap()).0[1] > 0.5);
     let slider = cx.debug_bounds("mask-exposure").unwrap();
     cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
     cx.run_until_parked();
@@ -927,7 +934,7 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     assert_eq!(state(&mut cx), exposed);
     assert!(cx.debug_bounds("mask-hide").is_some());
     click(&mut cx, "mask-invert");
-    assert_eq!(state(&mut cx).0.unwrap().full, drawn.clear);
+    assert_eq!(endpoints(state(&mut cx).0.unwrap()).0, clear);
     click(&mut cx, "mask-done");
     assert!(!state(&mut cx).1);
     click(&mut cx, "mask-show");
@@ -937,4 +944,65 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     assert!(state(&mut cx).1);
     click(&mut cx, "mask-remove");
     assert_eq!(state(&mut cx), (None, false));
+}
+
+#[test]
+fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
+    use opencr_core::engine::gradient::Shape;
+    let (app, window) = start();
+    let mut cx = visual(&app, window);
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |v, cx| {
+                v.pretend_image([1200, 800]);
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.simulate_resize(size(px(1350.), px(850.)));
+    cx.run_until_parked();
+    click(&mut cx, "tool-mask");
+    click(&mut cx, "mask-add-radial");
+    let state = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                let mask = this.viewport.read(cx).adjustments().gradient_mask.unwrap();
+                let Shape::Radial(e) = mask.shape else {
+                    panic!("expected radial gradient")
+                };
+                (e, mask.exposure)
+            })
+            .unwrap()
+    };
+    let drag = |cx: &mut VisualTestContext, from, to| {
+        let [a, b] = window
+            .update(cx, |this, _, cx| [from, to].map(|p| this.viewport.read(cx).window_point(p).unwrap()))
+            .unwrap();
+        cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    drag(&mut cx, [0.35, 0.4], [0.55, 0.55]);
+    let (drawn, _) = state(&mut cx);
+    assert!((drawn.center[0] - 0.35).abs() < 0.01 && (drawn.radii[1] - 0.15).abs() < 0.01, "{drawn:?}");
+    click(&mut cx, "mask-hide");
+    drag(&mut cx, [0.35, 0.4], [0.5, 0.5]);
+    drag(&mut cx, [0.7, 0.5], [0.8, 0.5]);
+    let (moved, _) = state(&mut cx);
+    assert!((moved.center[1] - 0.5).abs() < 0.01 && (moved.radii[0] - 0.3).abs() < 0.01, "{moved:?}");
+    for id in ["mask-feather", "mask-rotation", "mask-exposure"] {
+        let slider = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+        cx.run_until_parked();
+    }
+    let (mut e, ev) = state(&mut cx);
+    assert!(e.angle > 0. && e.feather > 0.5 && ev > 0., "{e:?} {ev}");
+    click(&mut cx, "mask-invert");
+    e.inverted = true;
+    assert_eq!(state(&mut cx), (e, ev));
+    click(&mut cx, "mask-done");
+    click(&mut cx, "mask-remove");
+    click(&mut cx, "mask-add");
+    assert!(cx.debug_bounds("mask-rotation").is_none());
 }

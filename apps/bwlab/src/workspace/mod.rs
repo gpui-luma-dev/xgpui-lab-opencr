@@ -144,7 +144,7 @@ impl Workspace {
         });
         cx.observe(&viewport, |this, viewport, cx| {
             let v = viewport.read(cx);
-            let mask = v.adjustments().linear_mask;
+            let mask = v.adjustments().gradient_mask;
             this.basic.sync(v.has_image(), v.levels().basic(), cx);
             this.masks.sync(mask, cx);
             cx.notify();

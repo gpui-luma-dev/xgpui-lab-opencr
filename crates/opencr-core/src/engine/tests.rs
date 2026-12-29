@@ -408,7 +408,7 @@ fn linear_mask_exposes_only_selected_pixels_and_preview_is_display_only() {
     let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
     let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
     let before = draw(&develop, &view);
-    view.adjust.linear_mask = Some(super::gradient::LinearMask { exposure: 1., ..Default::default() });
+    view.adjust.gradient_mask = Some(super::gradient::GradientMask { exposure: 1., ..Default::default() });
     let edited = draw(&develop, &view);
     let top = 16 * 128 + 64;
     let bottom = 112 * 128 + 64;
@@ -421,4 +421,39 @@ fn linear_mask_exposes_only_selected_pixels_and_preview_is_display_only() {
     assert!(preview[top][0] > preview[top][1]);
     assert_eq!(preview[bottom], before[bottom]);
     assert_eq!(counts, histogram(&develop, view.adjust));
+}
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn radial_mask_matches_cpu_coverage_for_rotated_and_inverted_ellipses() {
+    use super::gradient::{Ellipse, GradientMask, Shape, Ramp};
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.18)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let before = draw(&develop, &view);
+    let mut mask = GradientMask {
+        shape: Shape::Radial(Ellipse { radii: [0.35, 0.15], angle: 35., ..Default::default() }),
+        exposure: 1.,
+    };
+    for inverted in [false, true] {
+        view.adjust.gradient_mask = Some(mask);
+        develop.preview_gradient = false;
+        let edited = draw(&develop, &view);
+        let (inside, outside) = if inverted {
+            (0, 64 * 128 + 64)
+        } else {
+            (64 * 128 + 64, 0)
+        };
+        assert!(edited[inside][0] > before[inside][0]);
+        assert_eq!(edited[outside], before[outside]);
+        develop.preview_gradient = true;
+        let preview = draw(&develop, &view);
+        let ramp = Ramp::new(Some(mask), view.viewport);
+        for (i, pixel) in preview.iter().enumerate() {
+            let weight = ramp.weight((i % 128) as f32 + 0.5, (i / 128) as f32 + 0.5);
+            assert!((pixel[1] - edited[i][1] * (1. - 0.55 * weight)).abs() < 0.001, "pixel {i}");
+        }
+        mask.invert();
+    }
 }

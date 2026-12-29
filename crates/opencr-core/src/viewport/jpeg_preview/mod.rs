@@ -26,7 +26,7 @@ pub(super) struct Preview {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
-    mask: Option<crate::engine::gradient::LinearMask>,
+    mask: Option<crate::engine::gradient::GradientMask>,
     preview: bool,
     levels: Levels,
     grayscale: bool,
@@ -119,7 +119,7 @@ impl Viewport {
         cx: &mut Context<Self>,
     ) {
         let preview = self.gradient_overlay_visible();
-        let mask = self.shown_adjustments().linear_mask.filter(|m| preview || m.exposure != 0.);
+        let mask = self.shown_adjustments().gradient_mask.filter(|m| preview || m.exposure != 0.);
         let request = self
             .jpeg
             .as_ref()
