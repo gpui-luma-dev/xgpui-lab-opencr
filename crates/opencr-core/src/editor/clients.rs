@@ -106,11 +106,18 @@ impl From<operations::Error> for Error {
     }
 }
 
+struct CachedReply {
+    request: Envelope,
+    result: Result<Receipt, Error>,
+    // The operation may be evicted before this account's retry window expires.
+    destination: Option<Destination>,
+}
+
 struct Account {
     context: ContextId,
     connection: Option<Connection>,
     grants: Grants,
-    replies: VecDeque<(Envelope, Result<Receipt, Error>)>,
+    replies: VecDeque<CachedReply>,
 }
 
 struct Lease {
@@ -251,9 +258,8 @@ impl Client<'_> {
 
     pub fn query(&self) -> View {
         let mut snapshot = self.host.session.snapshot(self.context);
-        let busy = snapshot.draft.is_some();
         snapshot.draft = snapshot.draft.filter(|d| d.owner == self.context);
-        View { session: self.host.id, sequence: self.host.sequence, snapshot, busy }
+        View { session: self.host.id, sequence: self.host.sequence, snapshot, busy: snapshot.busy }
     }
 
     /// Retained entries in chronological order, including the redo branch.

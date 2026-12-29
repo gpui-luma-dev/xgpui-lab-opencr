@@ -331,3 +331,41 @@ fn cancellation_immediately_removes_rendered_draft_and_rejects_its_late_replacem
         assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 10);
     });
 }
+
+#[test]
+fn edit_and_undo_in_one_client_visit_replace_the_superseded_preview() {
+    use crate::editor::{
+        Direction, Edit, Field, Target,
+        operations::Status,
+        clients::{Action, ClientId, Grants},
+    };
+    use crate::viewport::{Photo, jpeg::Jpeg};
+    use gpui::AppContext;
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.extent = [8, 8];
+            let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
+            v.install(Photo::Jpeg(Jpeg { image: Arc::new(RenderImage::new([frame])), size: [8, 8] }), cx)
+                .unwrap();
+            v.edit_basic(Edit::Set(Field::Brightness, 10), cx);
+            assert!(v.jpeg_preview.task.is_some());
+            v.with_editor(cx, |h| {
+                let key = h.connect(ClientId(1), Grants { edit: true, ..Default::default() });
+                let mut c = h.client(key).unwrap();
+                c.run(Action::Batch { target: Target::Photo, edits: vec![Edit::Set(Field::Brightness, 20)] })
+                    .unwrap();
+                c.run(Action::History(Direction::Undo)).unwrap();
+            })
+            .unwrap();
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.levels().basic().brightness, 10);
+        assert_eq!(v.preview_operation().unwrap().status, Status::Finished(Outcome::Succeeded { revision: 3 }));
+        assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 10);
+    });
+}

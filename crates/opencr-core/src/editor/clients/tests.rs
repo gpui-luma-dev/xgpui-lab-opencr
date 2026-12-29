@@ -309,3 +309,51 @@ fn dropping_a_session_resolves_waits_and_a_new_session_cannot_use_old_subscripti
     assert_ne!(old.subscription, new.subscription);
     assert_eq!(client.poll(old.subscription), Err(Error::ResyncRequired));
 }
+
+#[test]
+fn redacting_another_clients_draft_keeps_history_and_edits_blocked() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, full());
+    host.client(a).unwrap().run(set(10)).unwrap();
+    host.client(a).unwrap().run(begin()).unwrap();
+    let client = host.client(b).unwrap();
+    let v = client.query();
+    let cmd = v.command(CommandId(1), Action::History(Direction::Undo));
+    assert!(v.busy);
+    assert!(v.snapshot.draft.is_none());
+    let edit = v.snapshot.command(Edit::Set(Field::Brightness, 20));
+    assert_eq!(v.snapshot.available(edit), Err(Rejection::EditInProgress));
+    assert_eq!(client.can_execute(&cmd), Err(Error::Rejected(Rejection::EditInProgress)));
+    assert_eq!(v.snapshot.history(Direction::Undo, v.snapshot.revision), Err(Rejection::EditInProgress));
+}
+
+#[test]
+fn cancellation_replays_after_operation_eviction_and_rechecks_destination_access() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, full());
+    let mut client = host.client(a).unwrap();
+    let op = client.run(Action::ComputeEdit).unwrap().operation.unwrap();
+    let cancel = client.query().command(CommandId(2), Action::CancelOperation(op));
+    let first = client.execute(cancel.clone()).unwrap();
+    let export = client.run(Action::Export(FILE)).unwrap().operation.unwrap();
+    let stop_export = client.query().command(CommandId(4), Action::CancelOperation(export));
+    let stopped = client.execute(stop_export.clone()).unwrap();
+    // Fill the shared terminal history without touching A's retry window.
+    for _ in 0..128 {
+        let mut other = host.client(b).unwrap();
+        let op = other.run(Action::ComputeEdit).unwrap().operation.unwrap();
+        other.run(Action::CancelOperation(op)).unwrap();
+    }
+    assert!(host.session().operation(export).is_none());
+    let mut client = host.client(a).unwrap();
+    assert_eq!(client.can_execute(&cancel), Ok(()));
+    assert_eq!(client.execute(cancel), Ok(first));
+    let restricted = host.connect(A, Grants { edit: true, destinations: vec![Destination(99)] });
+    let mut client = host.client(restricted).unwrap();
+    assert_eq!(client.can_execute(&stop_export), Err(Error::Denied));
+    assert_eq!(client.execute(stop_export.clone()), Err(Error::Denied));
+    let restored = host.connect(A, full());
+    assert_eq!(host.client(restored).unwrap().execute(stop_export), Ok(stopped));
+}

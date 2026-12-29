@@ -122,6 +122,11 @@ fn commands(revision: u64, target: Target, edits: &[Edit]) -> impl ExactSizeIter
     edits.iter().map(move |&edit| Command { target, revision, edit })
 }
 
+enum RequestStatus {
+    New(Option<Destination>),
+    Replay(Result<Receipt, Error>),
+}
+
 impl Client<'_> {
     pub fn describe(&self) -> Vec<Descriptor> {
         [SELECT, BATCH, UNDO, REDO, BEGIN, UPDATE, RENEW, COMMIT, CANCEL, COMPUTE, SAVE, EXPORT, STOP]
@@ -133,15 +138,14 @@ impl Client<'_> {
     /// Local scripts get a fresh ID and the revision from this transition.
     pub fn run(&mut self, action: Action) -> Result<Receipt, Error> {
         let id = match self.account().replies.back() {
-            Some((last, _)) => last.id.0.checked_add(1).ok_or(Error::Limit)?,
+            Some(last) => last.request.id.0.checked_add(1).ok_or(Error::Limit)?,
             None => 1,
         };
         self.execute(self.query().command(CommandId(id), action))
     }
 
-    // Authentication is supplied by Host::client. Recheck authorization before
-    // looking at past replies, including on reconnect with reduced grants.
-    fn replay(&self, request: &Envelope) -> Result<Option<Result<Receipt, Error>>, Error> {
+    // Recheck current grants before returning any cached result, including on reconnect.
+    fn authorize(&self, request: &Envelope) -> Result<RequestStatus, Error> {
         if request.version != VERSION {
             return Err(Error::UnsupportedVersion);
         }
@@ -152,27 +156,31 @@ impl Client<'_> {
         if !account.grants.allows(request.action.descriptor().permission) {
             return Err(Error::Denied);
         }
-        match &request.action {
-            Action::Export(d) | Action::Save(d) if !account.grants.destinations.contains(d) => {
-                return Err(Error::Denied);
-            }
-            Action::CancelOperation(id) => {
-                self.operation(*id)?;
-            }
-            Action::Batch { edits, .. } if edits.len() > MAX_BATCH => return Err(Rejection::BatchTooLarge.into()),
-            _ => {}
+        if matches!(&request.action, Action::Batch { edits, .. } if edits.len() > MAX_BATCH) {
+            return Err(Rejection::BatchTooLarge.into());
         }
-        if let Some((old, result)) = account.replies.iter().find(|(r, _)| r.id == request.id) {
-            return if old == request {
-                Ok(Some(*result))
+        let cached = account.replies.iter().find(|reply| reply.request.id == request.id);
+        let destination = match (&request.action, cached) {
+            // An exact match in this account already established operation ownership.
+            (Action::CancelOperation(_), Some(reply)) if reply.request == *request => reply.destination,
+            (Action::CancelOperation(id), _) => self.operation(*id)?.work.destination(),
+            (Action::Export(d) | Action::Save(d), _) => Some(*d),
+            _ => None,
+        };
+        if destination.is_some_and(|d| !account.grants.destinations.contains(&d)) {
+            return Err(Error::Denied);
+        }
+        if let Some(reply) = cached {
+            return if reply.request == *request {
+                Ok(RequestStatus::Replay(reply.result))
             } else {
                 Err(Error::IdReused)
             };
         }
-        if account.replies.back().is_some_and(|(old, _)| old.id >= request.id) {
+        if account.replies.back().is_some_and(|last| last.request.id >= request.id) {
             return Err(Error::RetryExpired);
         }
-        Ok(None)
+        Ok(RequestStatus::New(destination))
     }
 
     fn validate(&self, request: &Envelope) -> Result<(), Error> {
@@ -221,22 +229,23 @@ impl Client<'_> {
     }
 
     pub fn can_execute(&self, request: &Envelope) -> Result<(), Error> {
-        if let Some(reply) = self.replay(request)? {
+        if let RequestStatus::Replay(reply) = self.authorize(request)? {
             return reply.map(|_| ());
         }
         self.validate(request)
     }
 
     pub fn execute(&mut self, request: Envelope) -> Result<Receipt, Error> {
-        if let Some(reply) = self.replay(&request)? {
-            return reply;
-        }
+        let destination = match self.authorize(&request)? {
+            RequestStatus::Replay(reply) => return reply,
+            RequestStatus::New(destination) => destination,
+        };
         let result = self.validate(&request).and_then(|()| self.apply(&request));
         let replies = &mut self.host.accounts.get_mut(&self.connection.client).unwrap().replies;
         if replies.len() == RETRY_WINDOW {
             replies.pop_front();
         }
-        replies.push_back((request, result));
+        replies.push_back(CachedReply { request, result, destination });
         result
     }
 

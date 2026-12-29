@@ -28,6 +28,10 @@ impl Viewport {
         } else if before != after {
             cx.notify();
         }
+        // Intermediate commits can retire jobs even if Undo restores the same values.
+        if before.revision != after.revision {
+            self.renew_outputs(cx);
+        }
         self.schedule_editor_timer(elapsed, cx);
         Some(result)
     }

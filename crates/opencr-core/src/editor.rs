@@ -160,6 +160,8 @@ pub struct Snapshot {
     pub target: Target,
     pub committed: Document,
     pub draft: Option<Draft>,
+    /// Remains true when a client cannot see another writer’s draft.
+    pub busy: bool,
     pub node: NodeId,
     pub modified: bool,
     pub undo: Option<Entry>,
@@ -176,7 +178,7 @@ impl Snapshot {
     }
 
     fn writable(self, revision: u64) -> Result<(), Rejection> {
-        if self.draft.is_some() {
+        if self.busy {
             return Err(Rejection::EditInProgress);
         }
         if self.revision != revision {
@@ -239,6 +241,7 @@ impl Session {
             target: self.targets.get(&context).copied().unwrap_or_default(),
             committed: self.document,
             draft: self.draft,
+            busy: self.draft.is_some(),
             node: self.node,
             modified: self.node != self.saved,
             undo: self.cursor.checked_sub(1).map(|i| self.history[i].entry),
