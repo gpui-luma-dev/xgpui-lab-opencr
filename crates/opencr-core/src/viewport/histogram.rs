@@ -71,6 +71,7 @@ impl Viewport {
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
         if self.has_image() && self.levels != levels {
+            self.hide_gradient_overlay();
             self.levels = levels;
             self.remap_histogram();
             self.render_frame(cx);

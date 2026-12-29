@@ -5,7 +5,8 @@ use opencr_core::{
     viewport::Viewport,
 };
 use xgpui_luma::{
-    controls::{button::Button, slider::Slider},
+    controls::{button::Button, slider::Slider, toggle::Toggle},
+    prelude::HasPresenter,
     theme::LumaChrome,
 };
 use xgpui_luma_look_radix::{self as radix, Look};
@@ -18,7 +19,7 @@ pub(super) struct Masks {
     done: Entity<Button>,
     show: Entity<Button>,
     hide: Entity<Button>,
-    invert: Entity<Button>,
+    invert: Toggle,
     remove: Entity<Button>,
     exposure: Slider,
     rotation: Slider,
@@ -31,7 +32,7 @@ impl Masks {
             text_button(id, label, look)
                 .on_activate(cx, move |this: &mut Workspace, cx| {
                     this.viewport.update(cx, |v, cx| {
-                        v.set_gradient_mask(Some(GradientMask { shape, exposure: 0. }), cx);
+                        v.set_gradient_mask(Some(GradientMask { shape, ..Default::default() }), cx);
                         v.edit_gradient(true, cx);
                     })
                 })
@@ -58,12 +59,15 @@ impl Masks {
         };
         let show = overlay("mask-show", "Show mask", true);
         let hide = overlay("mask-hide", "Hide mask", false);
-        let invert = text_button("mask-invert", "Invert", look)
+        let invert = radix::Toggle::new("mask-invert")
+            .look(look)
             .size(radix::ButtonSize::One)
-            .on_activate(cx, |this: &mut Workspace, cx| {
+            .accent()
+            .label("Invert")
+            .on_value_changed(cx, |this: &mut Workspace, inverted, cx| {
                 this.viewport.update(cx, |v, cx| {
                     if let Some(mut mask) = v.adjustments().gradient_mask {
-                        mask.invert();
+                        mask.inverted = inverted;
                         v.set_gradient_mask(Some(mask), cx);
                     }
                 });
@@ -107,6 +111,7 @@ impl Masks {
 
     pub fn sync(&self, mask: Option<GradientMask>, cx: &mut App) {
         let mask = mask.unwrap_or_default();
+        self.invert.update(cx, |toggle, cx| toggle.set_data(mask.inverted, cx));
         let mut sync = |slider: &Slider, value: f32| {
             slider.update(cx, |s, cx| {
                 if s.value() != value.round() {
@@ -169,7 +174,7 @@ impl Masks {
                 } else {
                     self.show.clone()
                 })
-                .child(self.invert.clone())
+                .child(div().debug_selector(|| "mask-invert".into()).child(self.invert.clone()))
                 .child(self.remove.clone()),
         )
         .when(editing, |body| {

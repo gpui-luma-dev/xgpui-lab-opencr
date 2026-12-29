@@ -3,6 +3,7 @@
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradientMask {
     pub shape: Shape,
+    pub inverted: bool,
     /// Stops at full coverage.
     pub exposure: f32,
 }
@@ -22,12 +23,11 @@ pub struct Ellipse {
     pub angle: f32,
     /// Fraction of the radius used for the soft edge, from 0 to 1.
     pub feather: f32,
-    pub inverted: bool,
 }
 
 impl Default for Ellipse {
     fn default() -> Self {
-        Self { center: [0.5; 2], radii: [0.25; 2], angle: 0., feather: 0.5, inverted: false }
+        Self { center: [0.5; 2], radii: [0.25; 2], angle: 0., feather: 0.5 }
     }
 }
 
@@ -41,16 +41,13 @@ impl Ellipse {
 
 impl Default for GradientMask {
     fn default() -> Self {
-        Self { shape: Shape::Linear { full: [0.5, 0.25], clear: [0.5, 0.75] }, exposure: 0. }
+        Self { shape: Shape::Linear { full: [0.5, 0.25], clear: [0.5, 0.75] }, inverted: false, exposure: 0. }
     }
 }
 
 impl GradientMask {
     pub fn invert(&mut self) {
-        match &mut self.shape {
-            Shape::Linear { full, clear } => std::mem::swap(full, clear),
-            Shape::Radial(e) => e.inverted = !e.inverted,
-        }
+        self.inverted = !self.inverted;
     }
 }
 
@@ -84,6 +81,7 @@ impl Ramp {
         };
         match mask.shape {
             Shape::Linear { full, clear } => {
+                let (full, clear) = if mask.inverted { (clear, full) } else { (full, clear) };
                 Self { u: row(transform(pixel(clear)), transform(pixel(full)), gain), v: [0.; 4] }
             }
             Shape::Radial(e) => {
@@ -96,7 +94,7 @@ impl Ramp {
                 let [a, b] = e.axes();
                 let endpoint = |axis: [f32; 2], r| transform([x + axis[0] * r, y + axis[1] * r]);
                 // Zero denotes linear. +/-1 denotes a hard edge.
-                let edge = (1. + e.feather.clamp(0., 1.)) * if e.inverted { -1. } else { 1. };
+                let edge = (1. + e.feather.clamp(0., 1.)) * if mask.inverted { -1. } else { 1. };
                 Self { u: row(center, endpoint(a, rx), gain), v: row(center, endpoint(b, ry), edge) }
             }
         }
@@ -134,7 +132,10 @@ mod tests {
     #[test]
     fn linear_mask_projects_in_photo_pixels() {
         let ramp = |clear| {
-            Ramp::new(Some(GradientMask { shape: Shape::Linear { full: [0., 0.], clear }, exposure: 1. }), [200, 100])
+            Ramp::new(
+                Some(GradientMask { shape: Shape::Linear { full: [0., 0.], clear }, inverted: false, exposure: 1. }),
+                [200, 100],
+            )
         };
         let m = ramp([1., 1.]);
         assert_eq!(m.u[3], 1.);
@@ -144,17 +145,28 @@ mod tests {
     }
 
     #[test]
+    fn linear_inversion_complements_coverage_without_moving_handles() {
+        let mut mask = GradientMask::default();
+        let before = Ramp::new(Some(mask), [100, 100]);
+        mask.invert();
+        let after = Ramp::new(Some(mask), [100, 100]);
+        for y in [0., 36., 50., 75., 99.] {
+            assert!((before.weight(50., y) + after.weight(50., y) - 1.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn radial_axes_feather_and_inversion_follow_photo_pixels() {
         let mut e = Ellipse { angle: 90., ..Default::default() };
-        let ramp = |e| Ramp::new(Some(GradientMask { shape: Shape::Radial(e), exposure: 1. }), [200, 100]);
-        let m = ramp(e);
+        let ramp =
+            |e, inverted| Ramp::new(Some(GradientMask { shape: Shape::Radial(e), inverted, exposure: 1. }), [200, 100]);
+        let m = ramp(e, false);
         assert_eq!(m.weight(100., 50.), 1.);
         assert_eq!(m.weight(130., 50.), 0.);
         assert!((m.weight(100., 87.5) - 0.5).abs() < 1e-5);
-        e.inverted = true;
-        assert!((ramp(e).weight(100., 80.) + m.weight(100., 80.) - 1.).abs() < 1e-5);
+        assert!((ramp(e, true).weight(100., 80.) + m.weight(100., 80.) - 1.).abs() < 1e-5);
         e.feather = 0.;
-        assert_eq!(ramp(e).weight(100., 99.), 0.);
-        assert_eq!(ramp(e).weight(100., 101.), 1.);
+        assert_eq!(ramp(e, true).weight(100., 99.), 0.);
+        assert_eq!(ramp(e, true).weight(100., 101.), 1.);
     }
 }

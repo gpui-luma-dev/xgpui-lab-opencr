@@ -433,6 +433,7 @@ fn radial_mask_matches_cpu_coverage_for_rotated_and_inverted_ellipses() {
     let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
     let before = draw(&develop, &view);
     let mut mask = GradientMask {
+        inverted: false,
         shape: Shape::Radial(Ellipse { radii: [0.35, 0.15], angle: 35., ..Default::default() }),
         exposure: 1.,
     };

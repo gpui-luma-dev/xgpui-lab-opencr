@@ -224,7 +224,7 @@ fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
     use crate::engine::gradient::{GradientMask, Shape, Ellipse};
     let photo = RgbaImage::from_pixel(9, 9, Rgba([100, 100, 100, 255]));
     let mut request = Request {
-        mask: Some(GradientMask { shape: Shape::Radial(Ellipse::default()), exposure: 1. }),
+        mask: Some(GradientMask { shape: Shape::Radial(Ellipse::default()), inverted: false, exposure: 1. }),
         preview: false,
         levels: Levels::default(),
         grayscale: true,

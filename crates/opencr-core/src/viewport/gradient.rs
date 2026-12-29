@@ -21,6 +21,7 @@ impl Viewport {
 
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.gradient.active != active || (!active && self.gradient.overlay) {
+            self.drag = None;
             self.gradient = Editor { active, overlay: active, drag: None };
             self.render_frame(cx);
             cx.notify();
@@ -30,6 +31,11 @@ impl Viewport {
     /// The overlay is display-only and can be toggled independently of the handles.
     pub fn gradient_overlay_visible(&self) -> bool {
         self.gradient.overlay && self.adjust.gradient_mask.is_some() && !self.show_original
+    }
+
+    /// Called before rendering a tone change, without submitting another frame.
+    pub(super) fn hide_gradient_overlay(&mut self) {
+        self.gradient.overlay = false;
     }
 
     pub fn set_gradient_overlay(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -149,11 +155,12 @@ impl Viewport {
             return;
         }
         let Some(handles) = self.handles() else { return };
+        let mask = self.adjust.gradient_mask.unwrap();
         let white = gpui::white();
         let black = gpui::black();
         for (width, color) in [(3., black.opacity(0.65)), (1., white)] {
             let mut path = gpui::PathBuilder::stroke(px(width));
-            match self.adjust.gradient_mask.unwrap().shape {
+            match mask.shape {
                 Shape::Linear { .. } => {
                     path.move_to(handles[0]);
                     path.line_to(handles[1]);
@@ -173,7 +180,11 @@ impl Viewport {
             }
         }
         for (i, p) in handles.into_iter().enumerate() {
-            let (fill, border) = if i == 0 { (white, black) } else { (black, white) };
+            let (fill, border) = if (i == 0) != mask.inverted {
+                (white, black)
+            } else {
+                (black, white)
+            };
             let rect = Bounds::new(p - point(px(6.), px(6.)), gpui::size(px(12.), px(12.)));
             window.paint_quad(gpui::quad(rect, px(6.), fill, px(2.), border, gpui::BorderStyle::Solid));
         }

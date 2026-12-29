@@ -874,10 +874,8 @@ fn basic_sliders_edit_the_photo_and_reset_independently_of_levels() {
     assert_eq!(state(&mut cx), original);
 }
 
-#[test]
-fn linear_mask_can_be_drawn_inverted_and_removed() {
-    let (app, window) = start();
-    let mut cx = visual(&app, window);
+fn gradient_workspace(app: &TestAppContext, window: WindowHandle<Workspace>) -> VisualTestContext {
+    let mut cx = visual(app, window);
     window
         .update(&mut cx, |this, _, cx| {
             this.viewport.update(cx, |v, cx| {
@@ -889,6 +887,13 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     cx.simulate_resize(size(px(1350.), px(850.)));
     cx.run_until_parked();
     click(&mut cx, "tool-mask");
+    cx
+}
+
+#[test]
+fn linear_mask_can_be_drawn_inverted_and_removed() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add");
     let [a, b] = window
         .update(&mut cx, |this, _, cx| {
@@ -934,7 +939,11 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     assert_eq!(state(&mut cx), exposed);
     assert!(cx.debug_bounds("mask-hide").is_some());
     click(&mut cx, "mask-invert");
-    assert_eq!(endpoints(state(&mut cx).0.unwrap()).0, clear);
+    let inverted = state(&mut cx).0.unwrap();
+    assert!(inverted.inverted);
+    assert_eq!(inverted.shape, exposed.0.unwrap().shape);
+    click(&mut cx, "mask-invert");
+    assert_eq!(state(&mut cx), exposed);
     click(&mut cx, "mask-done");
     assert!(!state(&mut cx).1);
     click(&mut cx, "mask-show");
@@ -950,18 +959,7 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
 fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
     use opencr_core::engine::gradient::Shape;
     let (app, window) = start();
-    let mut cx = visual(&app, window);
-    window
-        .update(&mut cx, |this, _, cx| {
-            this.viewport.update(cx, |v, cx| {
-                v.pretend_image([1200, 800]);
-                cx.notify();
-            })
-        })
-        .unwrap();
-    cx.simulate_resize(size(px(1350.), px(850.)));
-    cx.run_until_parked();
-    click(&mut cx, "tool-mask");
+    let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
     let state = |cx: &mut VisualTestContext| {
         window
@@ -970,7 +968,7 @@ fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
                 let Shape::Radial(e) = mask.shape else {
                     panic!("expected radial gradient")
                 };
-                (e, mask.exposure)
+                (e, mask.exposure, mask.inverted)
             })
             .unwrap()
     };
@@ -984,25 +982,77 @@ fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
         cx.run_until_parked();
     };
     drag(&mut cx, [0.35, 0.4], [0.55, 0.55]);
-    let (drawn, _) = state(&mut cx);
+    let (drawn, _, _) = state(&mut cx);
     assert!((drawn.center[0] - 0.35).abs() < 0.01 && (drawn.radii[1] - 0.15).abs() < 0.01, "{drawn:?}");
     click(&mut cx, "mask-hide");
     drag(&mut cx, [0.35, 0.4], [0.5, 0.5]);
     drag(&mut cx, [0.7, 0.5], [0.8, 0.5]);
-    let (moved, _) = state(&mut cx);
+    let (moved, _, _) = state(&mut cx);
     assert!((moved.center[1] - 0.5).abs() < 0.01 && (moved.radii[0] - 0.3).abs() < 0.01, "{moved:?}");
     for id in ["mask-feather", "mask-rotation", "mask-exposure"] {
         let slider = cx.debug_bounds(id).unwrap();
         cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
         cx.run_until_parked();
     }
-    let (mut e, ev) = state(&mut cx);
+    let (e, ev, _) = state(&mut cx);
     assert!(e.angle > 0. && e.feather > 0.5 && ev > 0., "{e:?} {ev}");
     click(&mut cx, "mask-invert");
-    e.inverted = true;
-    assert_eq!(state(&mut cx), (e, ev));
+    assert_eq!(state(&mut cx), (e, ev, true));
     click(&mut cx, "mask-done");
     click(&mut cx, "mask-remove");
     click(&mut cx, "mask-add");
     assert!(cx.debug_bounds("mask-rotation").is_none());
+    click(&mut cx, "mask-invert");
+    window
+        .update(&mut cx, |this, _, cx| assert!(this.viewport.read(cx).adjustments().gradient_mask.unwrap().inverted))
+        .unwrap();
+}
+
+#[test]
+fn gradient_editing_locks_the_photo_until_done() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add-radial");
+    let corners = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| [[0., 0.], [1., 1.]].map(|p| this.viewport.read(cx).window_point(p).unwrap()))
+            .unwrap()
+    };
+    let before = corners(&mut cx);
+    let position = cx.debug_bounds("photo").unwrap().center();
+    let zoom = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    zoom(&mut cx);
+    assert_eq!(corners(&mut cx), before);
+    click(&mut cx, "mask-hide");
+    zoom(&mut cx);
+    assert_eq!(corners(&mut cx), before);
+    click(&mut cx, "mask-done");
+    zoom(&mut cx);
+    assert_ne!(corners(&mut cx), before);
+}
+
+#[test]
+fn gradient_overlay_hides_on_exposure_and_global_adjustments() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add-radial");
+    for id in ["mask-feather", "mask-rotation", "mask-exposure", "basic-brightness", "contrast"] {
+        let slider = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+        cx.run_until_parked();
+        if matches!(id, "mask-feather" | "mask-rotation") {
+            assert!(cx.debug_bounds("mask-hide").is_some());
+        } else {
+            assert!(cx.debug_bounds("mask-show").is_some(), "{id} should hide the overlay");
+            assert!(cx.debug_bounds("mask-done").is_some());
+            click(&mut cx, "mask-show");
+        }
+    }
 }

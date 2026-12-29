@@ -205,6 +205,13 @@ impl Viewport {
             }
             return;
         }
+        // Shape edits keep the overlay. Exposure and other image edits need a clear preview.
+        if self.gradient_overlay_visible()
+            && (adjust.gradient_mask.map(|m| m.exposure) != self.adjust.gradient_mask.map(|m| m.exposure)
+                || adjust != (Adjustments { gradient_mask: adjust.gradient_mask, ..self.adjust }))
+        {
+            self.hide_gradient_overlay();
+        }
         let orientation = self.adjust.geometry.orientation;
         self.adjust = adjust;
         // An edit is judged on the edited image.
@@ -690,8 +697,8 @@ impl Viewport {
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(16.0));
-        // The crop editor keeps the whole frame in view.
-        if self.image.is_none() || self.cropping.is_some() {
+        // Keep the photo fixed under the crop and gradient handles.
+        if self.image.is_none() || self.cropping.is_some() || self.editing_gradient() {
             return;
         }
         let factor = (delta.y.as_f32() * 0.004).exp();
