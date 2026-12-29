@@ -1,0 +1,311 @@
+use super::*;
+use operations::{Completion, Failure, Outcome, Status};
+
+const A: ClientId = ClientId(12);
+const B: ClientId = ClientId(25);
+const FILE: Destination = Destination(42);
+
+fn full() -> Grants {
+    Grants { edit: true, destinations: vec![FILE] }
+}
+
+fn set(value: i8) -> Action {
+    Action::Batch { target: Target::Photo, edits: vec![Edit::Set(Field::Brightness, value)] }
+}
+
+fn begin() -> Action {
+    Action::Begin { target: Target::Photo, field: Field::Contrast }
+}
+
+#[test]
+fn script_and_remote_share_commands_and_history_without_observers() {
+    let workflow = || {
+        [
+            set(31),
+            Action::Batch {
+                target: Target::Photo,
+                edits: vec![Edit::Set(Field::Whites, 5), Edit::Set(Field::Hard, 28)],
+            },
+            Action::History(Direction::Undo),
+            Action::History(Direction::Redo),
+            Action::Export(FILE),
+        ]
+    };
+    let mut results = Vec::new();
+    for script in [true, false] {
+        let mut host = Host::default();
+        let key = host.connect(A, full());
+        let mut client = host.client(key).unwrap();
+        let mut states = vec![];
+        let mut output = None;
+        for (n, action) in workflow().into_iter().enumerate() {
+            let request = client.query().command(CommandId(n as u64 + 1), action.clone());
+            assert_eq!(client.can_execute(&request), Ok(()));
+            let receipt = if script {
+                client.run(action)
+            } else {
+                client.execute(request)
+            }
+            .unwrap();
+            states.push(client.query().snapshot);
+            output = receipt.operation;
+        }
+        let id = output.unwrap();
+        let job = host.transition(|s| s.dispatch(id)).unwrap();
+        assert_eq!(job.input.document, states[1].committed);
+        assert!(host.transition(|s| s.begin_write(job.attempt)));
+        let outcome = host.transition(|s| s.complete(job.attempt, Completion::Written));
+        assert_eq!(outcome, Some(Outcome::Succeeded { revision: 4 }));
+        let history = host.client(key).unwrap().history();
+        assert_eq!(history.len(), 2);
+        results.push((states, outcome, history));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn access_precedes_replay_and_disconnect_does_not_lose_an_undo_receipt() {
+    let mut host = Host::default();
+    let first = host.connect(A, full());
+    let mut client = host.client(first).unwrap();
+    client.run(set(10)).unwrap();
+    client.run(set(20)).unwrap();
+    let request = client.query().command(CommandId(103), Action::History(Direction::Undo));
+    let lost = client.execute(request.clone()).unwrap();
+    let observed = client.query();
+    assert_eq!(observed.snapshot.basic().brightness, 10);
+    host.disconnect(first);
+    let restricted = host.connect(A, Grants::default());
+    assert!(matches!(host.client(first), Err(Error::Disconnected)));
+    let mut reader = host.client(restricted).unwrap();
+    assert!(!reader.describe().iter().any(|d| d.name == "history.undo"));
+    assert_eq!(reader.execute(request.clone()), Err(Error::Denied));
+    let fresh = host.connect(A, full());
+    let mut client = host.client(fresh).unwrap();
+    assert_eq!(client.execute(request.clone()), Ok(lost));
+    assert_eq!(client.query(), observed);
+    assert_eq!(client.execute(Envelope { action: set(4), ..request.clone() }), Err(Error::IdReused));
+    assert_eq!(
+        client.execute(Envelope { id: CommandId(104), ..request.clone() }),
+        Err(Error::Rejected(Rejection::StaleRevision))
+    );
+    for _ in 0..RETRY_WINDOW {
+        client.run(set(10)).unwrap();
+    }
+    assert_eq!(client.execute(request.clone()), Err(Error::RetryExpired));
+    assert_eq!(client.query().snapshot, observed.snapshot);
+    let mut reopened = Host::default();
+    let other = reopened.connect(A, full());
+    assert_eq!(reopened.client(other).unwrap().execute(request), Err(Error::WrongSession));
+}
+
+#[test]
+fn discovery_and_availability_respect_resource_grants_and_batch_validation() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, Grants { edit: false, destinations: vec![FILE] });
+    let mut client = host.client(a).unwrap();
+    let view = client.query();
+    assert!(client.describe().contains(&set(1).descriptor()));
+    let bad = view.command(
+        CommandId(1),
+        Action::Batch {
+            target: Target::Photo,
+            edits: vec![Edit::Set(Field::Brightness, 33), Edit::Set(Field::Hard, -101)],
+        },
+    );
+    assert_eq!(client.can_execute(&bad), Err(Error::Batch(1, Rejection::OutOfRange)));
+    assert_eq!(client.execute(bad), Err(Error::Batch(1, Rejection::OutOfRange)));
+    assert_eq!(client.query(), view);
+    let mut wrong = view.command(CommandId(2), set(42));
+    wrong.version += 1;
+    assert_eq!(client.execute(wrong), Err(Error::UnsupportedVersion));
+    let op = client.run(Action::Export(FILE)).unwrap().operation.unwrap();
+    let mut reader = host.client(b).unwrap();
+    assert!(reader.describe().iter().any(|d| d.name == "document.export" && d.asynchronous));
+    assert_eq!(reader.run(Action::Save(FILE)), Err(Error::Denied));
+    assert_eq!(reader.run(Action::Export(Destination(7))), Err(Error::Denied));
+    assert_eq!(reader.run(Action::Export(FILE)), Err(Error::Operation(operations::Error::DestinationBusy)));
+    assert_eq!(reader.operation(op), Err(Error::Denied));
+    assert_eq!(reader.observe(Filter::Operation(op)), Err(Error::Denied));
+    assert!(matches!(reader.wait(WaitFor::Operation(op), LEASE), Err(Error::Denied)));
+    assert_eq!(reader.run(Action::CancelOperation(op)), Err(Error::Denied));
+}
+
+#[test]
+fn renewable_lease_disconnect_and_late_timers_release_only_the_current_writer() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, full());
+    let mut owner = host.client(a).unwrap();
+    let id = owner.run(begin()).unwrap().transaction.unwrap();
+    owner.run(Action::Update(id, 78)).unwrap();
+    let mut other = host.client(b).unwrap();
+    assert!(other.query().busy);
+    assert!(other.query().snapshot.draft.is_none());
+    assert_eq!(other.run(Action::Commit(id)), Err(Error::Rejected(Rejection::WrongInteraction)));
+    let idle = other.wait(WaitFor::Idle, LEASE * 3).unwrap();
+    host.advance_to(LEASE / 2);
+    host.client(a).unwrap().run(Action::Renew(id)).unwrap();
+    host.advance_to(LEASE);
+    assert!(host.client(b).unwrap().query().busy);
+    host.advance_to(LEASE + LEASE / 2);
+    assert_eq!(idle.try_recv().unwrap().unwrap().revision, 0);
+    let mut owner = host.client(a).unwrap();
+    let next = owner.run(begin()).unwrap().transaction.unwrap();
+    assert_ne!(id, next);
+    assert_eq!(owner.run(Action::Update(id, 1)), Err(Error::Rejected(Rejection::WrongInteraction)));
+    owner.run(Action::Update(next, 55)).unwrap();
+    let pending = owner.wait(WaitFor::Revision(1), LEASE).unwrap();
+    host.disconnect(a);
+    assert_eq!(pending.try_recv(), Ok(Err(Error::Disconnected)));
+    let mut other = host.client(b).unwrap();
+    assert!(!other.query().busy);
+    assert_eq!(other.query().snapshot.basic().contrast.amount, 0);
+    other.run(set(99)).unwrap();
+    assert_eq!(other.query().snapshot.revision, 1);
+}
+
+#[test]
+fn accepted_files_survive_disconnect_and_retries_return_the_pinned_operation() {
+    for action in [Action::Export(FILE), Action::Save(FILE)] {
+        let mut host = Host::default();
+        let a = host.connect(A, full());
+        let b = host.connect(B, full());
+        let mut owner = host.client(a).unwrap();
+        owner.run(set(12)).unwrap();
+        let request = owner.query().command(CommandId(2), action);
+        let receipt = owner.execute(request.clone()).unwrap();
+        let op = receipt.operation.unwrap();
+        host.disconnect(a);
+        host.client(b).unwrap().run(set(42)).unwrap();
+        let job = host.transition(|s| s.dispatch(op)).unwrap();
+        assert_eq!(job.input.document.levels.basic().brightness, 12);
+        assert!(host.transition(|s| s.begin_write(job.attempt)));
+        host.transition(|s| s.complete(job.attempt, Completion::Written));
+        let a = host.connect(A, full());
+        let mut client = host.client(a).unwrap();
+        assert_eq!(client.execute(request), Ok(receipt));
+        let result = client.wait(WaitFor::Operation(op), Duration::ZERO).unwrap();
+        assert_eq!(result.try_recv().unwrap().unwrap().outcome, Some(Outcome::Succeeded { revision: 1 }));
+        assert!(client.query().snapshot.modified);
+    }
+}
+
+#[test]
+fn slow_subscribers_resync_and_waiters_do_not_miss_commits() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, full());
+    let mut reader = host.client(a).unwrap();
+    let start = reader.observe(Filter::Document).unwrap();
+    let wait = reader.wait(WaitFor::Revision(1), LEASE).unwrap();
+    assert_eq!(reader.poll(start.subscription), Ok(None));
+    host.client(b).unwrap().run(set(24)).unwrap();
+    let ready = wait.try_recv().unwrap().unwrap();
+    let mut reader = host.client(a).unwrap();
+    let event = reader.poll(start.subscription).unwrap().unwrap();
+    assert_eq!(ready.sequence, event.sequence);
+    assert_eq!(event.sequence, start.view.sequence + 1);
+    assert!(event.command.is_none());
+    assert_eq!(reader.wait(WaitFor::Revision(1), Duration::ZERO).unwrap().try_recv(), Ok(Ok(ready)));
+    assert_eq!(reader.wait(WaitFor::Revision(0), LEASE).unwrap().try_recv(), Ok(Err(Error::Superseded)));
+    for i in 0..32 {
+        host.client(b).unwrap().run(set(i)).unwrap();
+    }
+    let mut reader = host.client(a).unwrap();
+    assert_eq!(reader.poll(start.subscription), Err(Error::ResyncRequired));
+    let fresh = reader.observe(Filter::Document).unwrap();
+    assert_eq!(fresh.view.snapshot.basic().brightness, 31);
+    assert_eq!(reader.poll(fresh.subscription), Ok(None));
+}
+
+#[test]
+fn operation_events_coalesce_progress_and_timeout_leaves_work_running() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let mut client = host.client(a).unwrap();
+    let id = client.run(Action::ComputeEdit).unwrap().operation.unwrap();
+    let watch = client.observe(Filter::Operation(id)).unwrap();
+    assert_eq!(watch.operation.unwrap().status, Status::Queued);
+    let expired = client.wait(WaitFor::Operation(id), LEASE).unwrap();
+    let pending = client.wait(WaitFor::Operation(id), LEASE * 2).unwrap();
+    let job = host.transition(|s| s.dispatch(id)).unwrap();
+    for value in 1..=90 {
+        host.transition(|s| s.progress(job.attempt, value));
+    }
+    host.advance_to(LEASE);
+    assert_eq!(expired.try_recv(), Ok(Err(Error::Timeout)));
+    let mut client = host.client(a).unwrap();
+    assert_eq!(client.poll(watch.subscription).unwrap().unwrap().operation, Some((id, Status::Running, 90)));
+    assert_eq!(client.poll(watch.subscription), Ok(None));
+    host.transition(|s| s.complete(job.attempt, Completion::Failed(Failure::Worker)));
+    let result = pending.try_recv().unwrap().unwrap();
+    assert_eq!(result.outcome, Some(Outcome::Failed(Failure::Worker)));
+    let mut client = host.client(a).unwrap();
+    assert_eq!(client.poll(watch.subscription).unwrap().unwrap().sequence, result.sequence);
+    assert_eq!(client.wait(WaitFor::Operation(id), Duration::ZERO).unwrap().try_recv(), Ok(Ok(result)));
+}
+
+#[test]
+fn delayed_timer_processes_a_lease_before_later_wait_deadlines() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, full());
+    host.client(a).unwrap().run(begin()).unwrap();
+    let mut observer = host.client(b).unwrap();
+    let early = observer.wait(WaitFor::Idle, LEASE / 2).unwrap();
+    let later = observer.wait(WaitFor::Idle, LEASE * 2).unwrap();
+    host.advance_to(LEASE * 3);
+    assert_eq!(early.try_recv(), Ok(Err(Error::Timeout)));
+    assert_eq!(later.try_recv().unwrap().unwrap().revision, 0);
+    assert_eq!(host.next_deadline(), None);
+}
+
+#[test]
+fn remote_draft_is_private_until_commit_and_keeps_a_separate_target() {
+    let mut host = Host::default();
+    let a = host.connect(A, full());
+    let b = host.connect(B, full());
+    host.transition(|s| s.replace_mask(ContextId(0), Some(Default::default()))).unwrap();
+    let mut client = host.client(a).unwrap();
+    client.run(Action::Select(Target::Gradient)).unwrap();
+    let watch = client.observe(Filter::Document).unwrap();
+    let id = client
+        .run(Action::Begin { target: Target::Gradient, field: Field::Whites })
+        .unwrap()
+        .transaction
+        .unwrap();
+    for n in 1..=40 {
+        client.run(Action::Update(id, n)).unwrap();
+    }
+    assert_eq!(client.poll(watch.subscription).unwrap().unwrap().transaction, Some(id));
+    assert_eq!(client.poll(watch.subscription), Ok(None));
+    let mut other = host.client(b).unwrap();
+    assert_eq!(other.poll(watch.subscription), Err(Error::ResyncRequired));
+    assert_eq!(other.query().snapshot.target, Target::Photo);
+    assert_eq!(other.query().snapshot.committed.mask.unwrap().basic.whites, 0);
+    assert_eq!(other.run(set(5)), Err(Error::Batch(0, Rejection::EditInProgress)));
+    host.client(a).unwrap().run(Action::Commit(id)).unwrap();
+    let state = host.client(b).unwrap().query();
+    assert_eq!(state.snapshot.revision, 2);
+    assert_eq!(state.snapshot.committed.mask.unwrap().basic.whites, 40);
+    assert_eq!(state.snapshot.basic().whites, 0);
+}
+
+#[test]
+fn dropping_a_session_resolves_waits_and_a_new_session_cannot_use_old_subscriptions() {
+    let mut host = Host::default();
+    let key = host.connect(A, full());
+    let mut client = host.client(key).unwrap();
+    let old = client.observe(Filter::Document).unwrap();
+    let pending = client.wait(WaitFor::Revision(1), LEASE).unwrap();
+    drop(host);
+    assert_eq!(pending.try_recv(), Ok(Err(Error::Disconnected)));
+    let mut replacement = Host::default();
+    let key = replacement.connect(A, full());
+    let mut client = replacement.client(key).unwrap();
+    let new = client.observe(Filter::Document).unwrap();
+    assert_ne!(old.subscription, new.subscription);
+    assert_eq!(client.poll(old.subscription), Err(Error::ResyncRequired));
+}

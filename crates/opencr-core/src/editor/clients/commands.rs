@@ -1,0 +1,285 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Edit,
+    Destination,
+    EditAndDestination,
+    Owner,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryPolicy {
+    None,
+    Record,
+    Traverse,
+    Proposal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Descriptor {
+    pub name: &'static str,
+    pub arguments: &'static str,
+    pub result: &'static str,
+    pub permission: Permission,
+    pub history: HistoryPolicy,
+    pub asynchronous: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Select(Target),
+    Batch { target: Target, edits: Vec<Edit> },
+    History(Direction),
+    Begin { target: Target, field: Field },
+    Update(TransactionId, i8),
+    Renew(TransactionId),
+    Commit(TransactionId),
+    Cancel(TransactionId),
+    ComputeEdit,
+    Save(Destination),
+    Export(Destination),
+    CancelOperation(OperationId),
+}
+
+use HistoryPolicy::{Proposal, Record, Traverse};
+use Permission::{Edit as Write, Destination as File, EditAndDestination, Owner};
+
+const fn descriptor(
+    name: &'static str,
+    arguments: &'static str,
+    permission: Permission,
+    history: HistoryPolicy,
+    result: &'static str,
+    asynchronous: bool,
+) -> Descriptor {
+    Descriptor { name, arguments, permission, history, result, asynchronous }
+}
+
+const SELECT: Descriptor = descriptor("target.select", "target", Write, HistoryPolicy::None, "receipt", false);
+const BATCH: Descriptor = descriptor(
+    "basic.batch",
+    "target, edits[1..256] (set field -100..100 %, reset brightness or contrast)",
+    Write,
+    Record,
+    "receipt",
+    false,
+);
+const UNDO: Descriptor = descriptor("history.undo", "", Write, Traverse, "receipt", false);
+const REDO: Descriptor = descriptor("history.redo", "", Write, Traverse, "receipt", false);
+const BEGIN: Descriptor = descriptor("draft.begin", "target, field", Write, HistoryPolicy::None, "transaction", false);
+const UPDATE: Descriptor =
+    descriptor("draft.update", "transaction, value -100..100 %", Write, HistoryPolicy::None, "receipt", false);
+const RENEW: Descriptor = descriptor("draft.renew", "transaction", Write, HistoryPolicy::None, "receipt", false);
+const COMMIT: Descriptor = descriptor("draft.commit", "transaction", Write, Record, "receipt", false);
+const CANCEL: Descriptor = descriptor("draft.cancel", "transaction", Write, HistoryPolicy::None, "receipt", false);
+const COMPUTE: Descriptor = descriptor("basic.compute", "", Write, Proposal, "operation", true);
+const SAVE: Descriptor =
+    descriptor("document.save", "destination", EditAndDestination, HistoryPolicy::None, "operation", true);
+const EXPORT: Descriptor = descriptor("document.export", "destination", File, HistoryPolicy::None, "operation", true);
+const STOP: Descriptor = descriptor("operation.cancel", "operation", Owner, HistoryPolicy::None, "receipt", false);
+
+impl Action {
+    pub fn descriptor(&self) -> Descriptor {
+        match self {
+            Self::Select(_) => SELECT,
+            Self::Batch { .. } => BATCH,
+            Self::History(Direction::Undo) => UNDO,
+            Self::History(Direction::Redo) => REDO,
+            Self::Begin { .. } => BEGIN,
+            Self::Update(..) => UPDATE,
+            Self::Renew(_) => RENEW,
+            Self::Commit(_) => COMMIT,
+            Self::Cancel(_) => CANCEL,
+            Self::ComputeEdit => COMPUTE,
+            Self::Save(_) => SAVE,
+            Self::Export(_) => EXPORT,
+            Self::CancelOperation(_) => STOP,
+        }
+    }
+
+    fn work(&self) -> Option<Work> {
+        match self {
+            Self::ComputeEdit => Some(Work::ComputeEdit),
+            Self::Save(dest) => Some(Work::Save(*dest)),
+            Self::Export(dest) => Some(Work::Export(*dest)),
+            _ => None,
+        }
+    }
+}
+
+impl Grants {
+    fn allows(&self, permission: Permission) -> bool {
+        match permission {
+            Write => self.edit,
+            File => !self.destinations.is_empty(),
+            EditAndDestination => self.edit && !self.destinations.is_empty(),
+            Owner => true,
+        }
+    }
+}
+
+fn commands(revision: u64, target: Target, edits: &[Edit]) -> impl ExactSizeIterator<Item = Command> {
+    edits.iter().map(move |&edit| Command { target, revision, edit })
+}
+
+impl Client<'_> {
+    pub fn describe(&self) -> Vec<Descriptor> {
+        [SELECT, BATCH, UNDO, REDO, BEGIN, UPDATE, RENEW, COMMIT, CANCEL, COMPUTE, SAVE, EXPORT, STOP]
+            .into_iter()
+            .filter(|d| self.account().grants.allows(d.permission))
+            .collect()
+    }
+
+    /// Local scripts get a fresh ID and the revision from this transition.
+    pub fn run(&mut self, action: Action) -> Result<Receipt, Error> {
+        let id = match self.account().replies.back() {
+            Some((last, _)) => last.id.0.checked_add(1).ok_or(Error::Limit)?,
+            None => 1,
+        };
+        self.execute(self.query().command(CommandId(id), action))
+    }
+
+    // Authentication is supplied by Host::client. Recheck authorization before
+    // looking at past replies, including on reconnect with reduced grants.
+    fn replay(&self, request: &Envelope) -> Result<Option<Result<Receipt, Error>>, Error> {
+        if request.version != VERSION {
+            return Err(Error::UnsupportedVersion);
+        }
+        if request.session != self.host.id {
+            return Err(Error::WrongSession);
+        }
+        let account = self.account();
+        if !account.grants.allows(request.action.descriptor().permission) {
+            return Err(Error::Denied);
+        }
+        match &request.action {
+            Action::Export(d) | Action::Save(d) if !account.grants.destinations.contains(d) => {
+                return Err(Error::Denied);
+            }
+            Action::CancelOperation(id) => {
+                self.operation(*id)?;
+            }
+            Action::Batch { edits, .. } if edits.len() > MAX_BATCH => return Err(Rejection::BatchTooLarge.into()),
+            _ => {}
+        }
+        if let Some((old, result)) = account.replies.iter().find(|(r, _)| r.id == request.id) {
+            return if old == request {
+                Ok(Some(*result))
+            } else {
+                Err(Error::IdReused)
+            };
+        }
+        if account.replies.back().is_some_and(|(old, _)| old.id >= request.id) {
+            return Err(Error::RetryExpired);
+        }
+        Ok(None)
+    }
+
+    fn validate(&self, request: &Envelope) -> Result<(), Error> {
+        let session = &self.host.session;
+        let state = session.snapshot(self.context);
+        if request.revision != state.revision {
+            return Err(Rejection::StaleRevision.into());
+        }
+        match &request.action {
+            Action::Select(target) => session.can_select(self.context, *target)?,
+            Action::History(direction) => {
+                state.history(*direction, request.revision)?;
+            }
+            Action::Batch { target, edits } => {
+                if edits.is_empty() {
+                    return Err(Error::EmptyBatch);
+                }
+                session
+                    .prepare_batch(self.context, commands(request.revision, *target, edits))
+                    .map_err(|(i, reason)| Error::Batch(i, reason))?;
+            }
+            Action::Begin { target, .. } => {
+                state.writable(request.revision)?;
+                if *target != state.target {
+                    return Err(Rejection::TargetChanged.into());
+                }
+            }
+            Action::Update(id, _) | Action::Renew(id) | Action::Commit(id) | Action::Cancel(id) => {
+                let draft = state
+                    .draft
+                    .filter(|d| d.owner == self.context && d.id == *id)
+                    .ok_or(Rejection::WrongInteraction)?;
+                if draft.suspended && matches!(request.action, Action::Update(..) | Action::Commit(_)) {
+                    return Err(Rejection::Suspended.into());
+                }
+                if let Action::Update(_, value) = request.action
+                    && !(-100..=100).contains(&value)
+                {
+                    return Err(Rejection::OutOfRange.into());
+                }
+            }
+            Action::CancelOperation(id) => session.can_cancel_operation(self.context, *id)?,
+            action => session.can_request(self.context, action.work().expect("operation command"))?,
+        }
+        Ok(())
+    }
+
+    pub fn can_execute(&self, request: &Envelope) -> Result<(), Error> {
+        if let Some(reply) = self.replay(request)? {
+            return reply.map(|_| ());
+        }
+        self.validate(request)
+    }
+
+    pub fn execute(&mut self, request: Envelope) -> Result<Receipt, Error> {
+        if let Some(reply) = self.replay(&request)? {
+            return reply;
+        }
+        let result = self.validate(&request).and_then(|()| self.apply(&request));
+        let replies = &mut self.host.accounts.get_mut(&self.connection.client).unwrap().replies;
+        if replies.len() == RETRY_WINDOW {
+            replies.pop_front();
+        }
+        replies.push_back((request, result));
+        result
+    }
+
+    fn apply(&mut self, request: &Envelope) -> Result<Receipt, Error> {
+        let owner = self.context;
+        let mut transaction = None;
+        let mut operation = None;
+        self.host.change(Some((owner, request.id)), |s| -> Result<(), Error> {
+            match &request.action {
+                Action::Select(target) => s.select(owner, *target)?,
+                Action::Batch { target, edits } => {
+                    s.apply_batch(owner, commands(request.revision, *target, edits))
+                        .map_err(|(i, reason)| Error::Batch(i, reason))?;
+                }
+                Action::History(direction) => {
+                    s.traverse(owner, *direction, request.revision)?;
+                }
+                Action::Begin { field, .. } => {
+                    transaction = Some(s.begin(owner, request.revision, Tool::Basic(*field))?)
+                }
+                Action::Update(id, value) => s.update(owner, *id, Update::Value(*value))?,
+                Action::Renew(id) => transaction = Some(*id),
+                Action::Commit(id) => s.commit(owner, *id)?,
+                Action::Cancel(id) => s.cancel(owner, *id)?,
+                Action::CancelOperation(id) => s.cancel_operation(owner, *id)?,
+                action => operation = Some(s.request(owner, action.work().expect("operation command"))?),
+            }
+            Ok(())
+        })?;
+        if let Some(id) = transaction {
+            self.host.lease = Some(Lease { owner, id, deadline: self.host.now.saturating_add(LEASE) });
+        } else if matches!(request.action, Action::Commit(_) | Action::Cancel(_)) {
+            self.host.lease = None;
+        }
+        let state = self.query();
+        Ok(Receipt {
+            session: state.session,
+            id: request.id,
+            revision: state.snapshot.revision,
+            sequence: state.sequence,
+            node: state.snapshot.node,
+            transaction,
+            operation,
+        })
+    }
+}

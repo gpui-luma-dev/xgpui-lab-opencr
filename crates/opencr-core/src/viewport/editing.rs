@@ -7,17 +7,58 @@ use crate::editor::operations::{Operation, OperationId, Outcome, Status};
 pub(super) const DESKTOP: ContextId = ContextId(0);
 
 impl Viewport {
+    /// Trusted embedding boundary for the current photo. Give the caller of a
+    /// script only Host::client's scoped handle. Never block here waiting for work.
+    pub fn with_editor<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut crate::editor::clients::Host) -> R,
+    ) -> Option<R> {
+        if !self.has_image() {
+            return None;
+        }
+        let before = self.editor_snapshot();
+        let now = cx.background_executor().now();
+        let elapsed = now.duration_since(*self.editor_origin.get_or_insert(now));
+        self.editor.advance_to(elapsed);
+        let result = f(&mut self.editor);
+        let after = self.editor_snapshot();
+        if before.committed != after.committed {
+            self.project_edit(before.committed, cx);
+        } else if before != after {
+            cx.notify();
+        }
+        self.schedule_editor_timer(elapsed, cx);
+        Some(result)
+    }
+
+    fn schedule_editor_timer(&mut self, elapsed: std::time::Duration, cx: &mut Context<Self>) {
+        self.editor_timer = self.editor.next_deadline().map(|deadline| {
+            let delay = cx.background_executor().timer(deadline.saturating_sub(elapsed));
+            cx.spawn(async move |view, cx| {
+                delay.await;
+                let _ = view.update(cx, |v, cx| {
+                    v.with_editor(cx, |_| ());
+                });
+            })
+        });
+    }
+
+    pub fn desktop_can_edit(&self) -> bool {
+        self.has_image() && self.editor_snapshot().draft.is_none_or(|draft| draft.owner == DESKTOP)
+    }
+
     pub fn histogram_operation(&self) -> Option<Operation> {
-        self.editor.operation(self.histogram.latest?)
+        self.editor.session().operation(self.histogram.latest?)
     }
 
     pub fn preview_operation(&self) -> Option<Operation> {
-        self.editor.operation(self.jpeg_preview.latest?)
+        self.editor.session().operation(self.jpeg_preview.latest?)
     }
 
     pub(super) fn obsolete(&self, id: Option<OperationId>) -> bool {
         id.is_some_and(|id| {
-            let Some(op) = self.editor.operation(id) else {
+            let Some(op) = self.editor.session().operation(id) else {
                 return true;
             };
             op.status == Status::Finished(Outcome::Superseded)
@@ -36,7 +77,7 @@ impl Viewport {
     }
 
     pub fn editor_snapshot(&self) -> Snapshot {
-        self.editor.snapshot(DESKTOP)
+        self.editor.session().snapshot(DESKTOP)
     }
 
     pub(super) fn displayed_document(&self) -> Document {
@@ -64,20 +105,21 @@ impl Viewport {
 
     pub fn edit_basic(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let state = self.editor_snapshot();
-        if self.has_image() && self.editor.apply(DESKTOP, state.command(edit)).is_ok() {
+        if self.has_image() && self.editor.transition(|s| s.apply(DESKTOP, state.command(edit))).is_ok() {
             self.project_edit(state.committed, cx);
         }
     }
 
     pub fn history(&mut self, direction: Direction, cx: &mut Context<Self>) {
         let state = self.editor_snapshot();
-        if self.editor.traverse(DESKTOP, direction, state.revision).is_ok() {
+        if self.editor.transition(|s| s.traverse(DESKTOP, direction, state.revision)).is_ok() {
             self.project_edit(state.committed, cx);
         }
     }
 
     pub fn begin_edit(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if self.has_image() && self.editor.begin(DESKTOP, self.editor_snapshot().revision, tool).is_ok() {
+        if self.has_image() && self.editor.transition(|s| s.begin(DESKTOP, s.snapshot(DESKTOP).revision, tool)).is_ok()
+        {
             cx.notify();
         }
     }
@@ -85,7 +127,7 @@ impl Viewport {
     pub fn update_edit(&mut self, tool: Tool, value: Update, cx: &mut Context<Self>) {
         if let Some(d) = self.editor_snapshot().draft
             && d.tool == tool
-            && self.editor.update(DESKTOP, d.id, value).is_ok()
+            && self.editor.transition(|s| s.update(DESKTOP, d.id, value)).is_ok()
         {
             self.project_edit(d.document, cx);
         }
@@ -94,7 +136,7 @@ impl Viewport {
     pub fn finish_edit(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if let Some(d) = self.editor_snapshot().draft
             && d.tool == tool
-            && self.editor.commit(DESKTOP, d.id).is_ok()
+            && self.editor.transition(|s| s.commit(DESKTOP, d.id)).is_ok()
         {
             self.end_gradient_drag();
             self.jpeg_preview.end_draft(d.id, Some(d.updates), cx);
@@ -108,7 +150,7 @@ impl Viewport {
         let Some(d) = self.editor_snapshot().draft else {
             return false;
         };
-        if self.editor.cancel(DESKTOP, d.id).is_err() {
+        if self.editor.transition(|s| s.cancel(DESKTOP, d.id)).is_err() {
             return false;
         }
         self.end_gradient_drag();

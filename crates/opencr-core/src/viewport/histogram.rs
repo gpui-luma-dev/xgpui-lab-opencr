@@ -84,7 +84,7 @@ impl Viewport {
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
         if self.has_image() && self.levels() != levels {
-            if self.editor.replace_levels(super::editing::DESKTOP, levels).is_err() {
+            if self.editor.transition(|s| s.replace_levels(super::editing::DESKTOP, levels)).is_err() {
                 return;
             }
             self.levels_changed(cx);
@@ -118,7 +118,7 @@ impl Viewport {
         if !matches!(self.state, State::Ready { .. }) {
             return;
         }
-        let Ok(id) = self.editor.request(DESKTOP, Work::Histogram) else {
+        let Ok(id) = self.editor.transition(|s| s.request(DESKTOP, Work::Histogram)) else {
             log::warn!("histogram queue full");
             return;
         };
@@ -135,7 +135,9 @@ impl Viewport {
         let Some(id) = self.histogram.latest else {
             return;
         };
-        let Some(job) = self.editor.dispatch(id) else { return };
+        let Some(job) = self.editor.transition(|s| s.dispatch(id)) else {
+            return;
+        };
         let attempt = job.attempt;
         let worker = if let Some(jpeg) = &self.jpeg {
             // Share the decoded frame. Never copy or decode the full image for the plot.
@@ -155,14 +157,14 @@ impl Viewport {
             let job = match develop.start_histogram(self.shown_adjustments()) {
                 Ok(job) => job,
                 Err(error) => {
-                    self.editor.complete(attempt, Completion::Failed(Failure::Dispatch));
+                    self.editor.transition(|s| s.complete(attempt, Completion::Failed(Failure::Dispatch)));
                     log::warn!("histogram unavailable: {error:#}");
                     return;
                 }
             };
             cx.background_executor().spawn(async move { job.wait() })
         } else {
-            self.editor.complete(attempt, Completion::Failed(Failure::Dispatch));
+            self.editor.transition(|s| s.complete(attempt, Completion::Failed(Failure::Dispatch)));
             return;
         };
 
@@ -175,11 +177,12 @@ impl Viewport {
                 } else {
                     Completion::Failed(Failure::Worker)
                 };
-                let outcome = this.editor.complete(attempt, completion);
+                let outcome = this.editor.transition(|s| s.complete(attempt, completion));
                 match result {
                     Ok(counts)
                         if matches!(outcome, Some(Outcome::Succeeded { .. }))
-                            || (!this.histogram.hidden && this.editor.intermediate(attempt, this.histogram.latest)) =>
+                            || (!this.histogram.hidden
+                                && this.editor.session().intermediate(attempt, this.histogram.latest)) =>
                     {
                         this.histogram.draft = job.input.draft;
                         this.histogram.counts = Some(Arc::new(counts));

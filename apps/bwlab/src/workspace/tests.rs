@@ -1206,3 +1206,51 @@ fn lost_capture_discards_the_mask_preview_and_releases_the_writer() {
     click(&mut cx, "mask-invert");
     assert!(state(&mut cx).committed.mask.unwrap().inverted);
 }
+
+#[test]
+fn remote_client_observes_luma_undoes_once_and_expires_without_input() {
+    use opencr_core::editor::{
+        Direction, Field, Target,
+        clients::{Action, ClientId, CommandId, Filter, Grants, LEASE, WaitFor},
+    };
+
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let (remote, subscription, ready) = viewport.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            let key = host.connect(ClientId(42), Grants { edit: true, ..Default::default() });
+            let mut client = host.client(key).unwrap();
+            let initial = client.observe(Filter::Document).unwrap();
+            let ready = client.wait(WaitFor::Revision(initial.view.snapshot.revision + 1), LEASE).unwrap();
+            (key, initial.subscription, ready)
+        })
+        .unwrap()
+    });
+    let bounds = cx.debug_bounds("basic-brightness").unwrap();
+    cx.simulate_click(bounds.center() + gpui::point(bounds.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    let committed = ready.try_recv().unwrap().unwrap();
+    viewport.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            let mut client = host.client(remote).unwrap();
+            let view = client.query();
+            assert_eq!(view.snapshot.basic().brightness, 50);
+            let events = std::iter::from_fn(|| client.poll(subscription).unwrap()).collect::<Vec<_>>();
+            assert_eq!(events.last().unwrap().sequence, committed.sequence);
+            let undo = view.command(CommandId(1), Action::History(Direction::Undo));
+            let receipt = client.execute(undo.clone()).unwrap();
+            assert_eq!(client.execute(undo), Ok(receipt));
+            client.run(Action::Begin { target: Target::Photo, field: Field::Whites }).unwrap();
+        })
+        .unwrap();
+        assert_eq!(v.levels().basic().brightness, 0);
+        assert!(v.editor_snapshot().draft.is_some());
+    });
+    cx.run_until_parked();
+    app.executor().advance_clock(LEASE);
+    cx.run_until_parked();
+    viewport.update(&mut cx, |v, _| assert!(v.editor_snapshot().draft.is_none()));
+    click(&mut cx, "redo");
+    viewport.update(&mut cx, |v, _| assert_eq!(v.levels().basic().brightness, 50));
+}

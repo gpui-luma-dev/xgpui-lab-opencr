@@ -160,14 +160,14 @@ impl Viewport {
             return;
         }
         self.jpeg_preview.latest = if request.is_some() {
-            let Ok(id) = self.editor.request(DESKTOP, Work::Preview) else {
+            let Ok(id) = self.editor.transition(|s| s.request(DESKTOP, Work::Preview)) else {
                 log::warn!("preview queue full");
                 return;
             };
             Some(id)
         } else {
             if let Some(id) = self.jpeg_preview.latest {
-                let _ = self.editor.cancel_operation(DESKTOP, id);
+                let _ = self.editor.transition(|s| s.cancel_operation(DESKTOP, id));
             }
             None
         };
@@ -182,7 +182,9 @@ impl Viewport {
             return;
         };
         let Some(id) = self.jpeg_preview.latest else { return };
-        let Some(job) = self.editor.dispatch(id) else { return };
+        let Some(job) = self.editor.transition(|s| s.dispatch(id)) else {
+            return;
+        };
         let source = jpeg.image.clone();
         let size = jpeg.size;
         let mut tones = self.jpeg_preview.tones.take();
@@ -211,9 +213,11 @@ impl Viewport {
             let (frame, tones) = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.jpeg_preview.task = None;
-                let accepted =
-                    matches!(this.editor.complete(job.attempt, Completion::Derived), Some(Outcome::Succeeded { .. }));
-                if accepted || this.editor.intermediate(job.attempt, this.jpeg_preview.latest) {
+                let accepted = matches!(
+                    this.editor.transition(|s| s.complete(job.attempt, Completion::Derived)),
+                    Some(Outcome::Succeeded { .. })
+                );
+                if accepted || this.editor.session().intermediate(job.attempt, this.jpeg_preview.latest) {
                     this.jpeg_preview.publish(frame, tones, cx);
                 } else if this.jpeg_preview.requested.is_some_and(|next| next.same_samples(request)) {
                     // Sampling is independent of the curve. Reuse it without displaying stale pixels.

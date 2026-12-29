@@ -1,6 +1,6 @@
 # State-driven image editor architecture
 
-**Status — Proposed.** BW Lab is the first planned desktop client of a shared image editor core. The editor can also run headlessly, execute scripts and accept remote commands. The examples describe the proposed API.
+**Status — Partially implemented.** BW Lab, Rust scripts and in-process remote clients share the editor session for basic adjustments. See [the working client API](#running-the-rust-clients) for a runnable example. The Python and JSON examples below illustrate possible bindings.
 
 **Decision.** Give each open image document one session that serializes changes to its state. Desktop controls, tools, scripts and remote clients use the same commands and queries. Each transition finishes quickly and describes any work to run afterward. Workers return results to the session for a decision.
 
@@ -192,6 +192,21 @@ Expose the same image editor API to every adapter. Desktop actions, scripts and 
 | `execute` | Submit one command or atomic batch with a client command ID, explicit scope and applicable version checks |
 | `observe` | Atomically return a snapshot and a filtered subscription beginning after its sequence |
 | `wait` | Await an operation, exact result or state predicate with a deadline |
+
+### Running the Rust clients
+
+Run the [headless example](../crates/opencr-core/examples/editor_clients.rs) from the workspace root.
+
+```sh
+cargo run --locked -p opencr-core --example editor_clients
+```
+
+The script commits brightness and contrast together. A second client waits for that revision, sends Undo, disconnects and retries the same request after reconnecting. Both use [the Rust API](../crates/opencr-core/src/editor/clients.rs). The example opens no window or network listener.
+
+- **Host.** Create one `Host` per document or use `Viewport::with_editor` for the open photo. The embedding authenticates a stable `ClientId` before calling `connect`. A connection grants document reads and its own context. Grant edits and destination handles separately. Give scripts only a scoped `Client`.
+- **Commands.** Use `describe` for the permitted commands and `can_execute` for current availability. Scripts use `run`. Adapters use `query().command(id, action)` and `execute`. Increase IDs per client and session. On a lost reply, resend the original envelope unchanged. The host retains 64 replies per client for the session. After `RetryExpired`, query state before choosing a new command.
+- **Events.** `observe` returns a view and subscription together. Poll for changes, query the current values and unsubscribe when done. Each stream holds 16 events and combines consecutive progress or draft updates. On `ResyncRequired`, observe again. Subscriptions belong to the connection.
+- **Time and work.** Release the client borrow before receiving a `wait` result. Headless hosts call `advance_to` with monotonic elapsed time before each input and wake at `next_deadline` even if no input arrives. BW Lab schedules its own timer. Renew a remote draft within 30 seconds. Disconnect or expiry releases its writer. Dispatch accepted jobs outside the transition and pass worker responses through `Host::transition`. Save and export require host-provided workers and remain queryable across reconnects while retained.
 
 ### A script without a window
 

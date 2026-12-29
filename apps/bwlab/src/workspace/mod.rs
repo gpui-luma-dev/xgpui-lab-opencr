@@ -152,11 +152,11 @@ impl Workspace {
             let v = viewport.read(cx);
             let mask = v.adjustments().gradient_mask;
             let basic = v.active_basic();
-            let enabled = v.has_image();
+            let enabled = v.desktop_can_edit();
             let state = v.editor_snapshot();
             this.controls.sync_history(state, cx);
             this.basic.sync(enabled, basic, cx);
-            this.masks.sync(mask, cx);
+            this.masks.sync(enabled, mask, cx);
             cx.notify();
         })
         .detach();
@@ -403,8 +403,11 @@ impl Workspace {
             let Some(draft) = v.editor_snapshot().draft else {
                 return false;
             };
+            if !v.cancel_edit(cx) {
+                return false;
+            }
             self.cancelled_slider = matches!(draft.tool, Tool::Basic(_) | Tool::MaskSlider);
-            v.cancel_edit(cx)
+            true
         })
     }
 

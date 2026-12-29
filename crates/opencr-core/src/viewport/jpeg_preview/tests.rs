@@ -319,7 +319,7 @@ fn cancellation_immediately_removes_rendered_draft_and_rejects_its_late_replacem
             assert_eq!(late.status, Status::Running);
             v.cancel_edit(cx);
             assert!(v.jpeg_preview.frame.is_none(), "a cancelled draft remained on screen");
-            assert_eq!(v.editor.operation(late.id).unwrap().status, Status::Finished(Outcome::Superseded));
+            assert_eq!(v.editor.session().operation(late.id).unwrap().status, Status::Finished(Outcome::Superseded));
         })
     });
     app.run_until_parked();

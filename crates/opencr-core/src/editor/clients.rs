@@ -1,0 +1,276 @@
+//! Transport-independent host for one document. Only the trusted embedding owns
+//! Host. Give scripts and authenticated adapters a scoped Client, never a Session.
+use super::{
+    Command, ContextId, Direction, Edit, Entry, Field, NodeId, Rejection, Session, Snapshot, Target, Tool,
+    TransactionId, Update, MAX_BATCH,
+};
+use super::operations::{self, Destination, Operation, OperationId, Work};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+mod commands;
+mod observe;
+pub use commands::{Action, Descriptor, Permission, HistoryPolicy};
+pub use observe::{Event, Filter, Observation, Subscription, WaitFor, WaitResult, Waiter};
+
+pub const VERSION: u16 = 1;
+/// IDs increase per authenticated client. Older IDs are rejected after eviction.
+pub const RETRY_WINDOW: usize = 64;
+pub const LEASE: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionId(u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClientId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CommandId(pub u64);
+
+/// An authenticated connection grants read access to this document. Reconnecting
+/// invalidates the old connection, subscriptions and interactive lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Connection {
+    session: SessionId,
+    client: ClientId,
+    generation: u64,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Grants {
+    pub edit: bool,
+    pub destinations: Vec<Destination>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub version: u16,
+    pub session: SessionId,
+    pub id: CommandId,
+    pub revision: u64,
+    pub action: Action,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub session: SessionId,
+    pub id: CommandId,
+    pub revision: u64,
+    pub sequence: u64,
+    pub node: NodeId,
+    pub transaction: Option<TransactionId>,
+    pub operation: Option<OperationId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub session: SessionId,
+    pub sequence: u64,
+    pub snapshot: Snapshot,
+    /// Other clients' draft contents are private, but the writer blocks edits.
+    pub busy: bool,
+}
+
+impl View {
+    pub fn command(&self, id: CommandId, action: Action) -> Envelope {
+        Envelope { version: VERSION, session: self.session, id, revision: self.snapshot.revision, action }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Disconnected,
+    Denied,
+    WrongSession,
+    UnsupportedVersion,
+    IdReused,
+    EmptyBatch,
+    RetryExpired,
+    Rejected(Rejection),
+    Batch(usize, Rejection),
+    Operation(operations::Error),
+    ResyncRequired,
+    Limit,
+    Timeout,
+    Superseded,
+}
+
+impl From<Rejection> for Error {
+    fn from(reason: Rejection) -> Self {
+        Self::Rejected(reason)
+    }
+}
+
+impl From<operations::Error> for Error {
+    fn from(reason: operations::Error) -> Self {
+        Self::Operation(reason)
+    }
+}
+
+struct Account {
+    context: ContextId,
+    connection: Option<Connection>,
+    grants: Grants,
+    replies: VecDeque<(Envelope, Result<Receipt, Error>)>,
+}
+
+struct Lease {
+    owner: ContextId,
+    id: TransactionId,
+    deadline: Duration,
+}
+
+pub struct Host {
+    id: SessionId,
+    session: Session,
+    sequence: u64,
+    generation: u64,
+    accounts: BTreeMap<ClientId, Account>,
+    now: Duration,
+    lease: Option<Lease>,
+    observers: observe::Observers,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: SessionId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            session: Session::default(),
+            sequence: 0,
+            generation: 0,
+            accounts: BTreeMap::new(),
+            now: Duration::ZERO,
+            lease: None,
+            observers: Default::default(),
+        }
+    }
+}
+
+impl Host {
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The embedding authenticates the principal. No caller identity is accepted
+    /// from the command envelope. Context zero belongs to the desktop.
+    pub fn connect(&mut self, client: ClientId, grants: Grants) -> Connection {
+        if let Some(old) = self.accounts.get(&client).and_then(|a| a.connection) {
+            self.disconnect(old);
+        }
+        self.generation += 1;
+        let connection = Connection { session: self.id, client, generation: self.generation };
+        let context = ContextId(self.accounts.len() as u64 + 1);
+        let account = self.accounts.entry(client).or_insert_with(|| Account {
+            context,
+            connection: None,
+            grants: Grants::default(),
+            replies: VecDeque::new(),
+        });
+        account.connection = Some(connection);
+        account.grants = grants;
+        connection
+    }
+
+    pub fn client(&mut self, connection: Connection) -> Result<Client<'_>, Error> {
+        let account = self
+            .accounts
+            .get(&connection.client)
+            .filter(|a| a.connection == Some(connection))
+            .ok_or(Error::Disconnected)?;
+        Ok(Client { context: account.context, connection, host: self })
+    }
+
+    pub fn disconnect(&mut self, connection: Connection) {
+        let Some(account) = self.accounts.get_mut(&connection.client).filter(|a| a.connection == Some(connection))
+        else {
+            return;
+        };
+        account.connection = None;
+        let owner = account.context;
+        self.observers.disconnect(owner);
+        if self.lease.as_ref().is_some_and(|l| l.owner == owner) {
+            self.lease = None;
+        }
+        self.transition(|s| s.disconnect(owner));
+    }
+
+    /// Supply monotonic time before processing input and when the next timer fires.
+    pub fn advance_to(&mut self, now: Duration) {
+        self.now = self.now.max(now);
+        if let Some(lease) = self.lease.take_if(|l| self.now >= l.deadline) {
+            // A delayed tick may cross several deadlines. Release the writer
+            // before timing out clients that were still waiting at that point.
+            self.observers.expire(lease.deadline);
+            let _ = self.transition(|s| s.cancel(lease.owner, lease.id));
+        }
+        self.observers.expire(self.now);
+    }
+
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.observers.deadline().into_iter().chain(self.lease.as_ref().map(|l| l.deadline)).min()
+    }
+
+    /// Process one trusted desktop command or worker update. Notifications are
+    /// delivered only after the whole transition, including derived invalidations.
+    pub fn transition<T>(&mut self, f: impl FnOnce(&mut Session) -> T) -> T {
+        self.change(None, f)
+    }
+
+    fn change<T>(&mut self, command: Option<(ContextId, CommandId)>, f: impl FnOnce(&mut Session) -> T) -> T {
+        let context = command.map_or(ContextId(0), |(ctx, _)| ctx);
+        let stamp = |s: &Session| {
+            (
+                s.revision,
+                s.saved,
+                s.draft,
+                s.targets.get(&context).copied().unwrap_or_default(),
+                s.operations.sequence,
+            )
+        };
+        let before = stamp(&self.session);
+        let result = f(&mut self.session);
+        if before != stamp(&self.session) {
+            self.sequence += 1;
+            self.observers.publish(&self.session, self.sequence, command);
+        }
+        result
+    }
+}
+
+/// Scoped script and remote API. Release this borrow before awaiting a result.
+pub struct Client<'a> {
+    host: &'a mut Host,
+    connection: Connection,
+    context: ContextId,
+}
+
+impl Client<'_> {
+    fn account(&self) -> &Account {
+        &self.host.accounts[&self.connection.client]
+    }
+
+    pub fn query(&self) -> View {
+        let mut snapshot = self.host.session.snapshot(self.context);
+        let busy = snapshot.draft.is_some();
+        snapshot.draft = snapshot.draft.filter(|d| d.owner == self.context);
+        View { session: self.host.id, sequence: self.host.sequence, snapshot, busy }
+    }
+
+    /// Retained entries in chronological order, including the redo branch.
+    pub fn history(&self) -> Vec<Entry> {
+        self.host.session.history.iter().map(|change| change.entry).collect()
+    }
+
+    pub fn operation(&self, id: OperationId) -> Result<Operation, Error> {
+        let op = self.host.session.operation(id).filter(|op| op.owner == self.context).ok_or(Error::Denied)?;
+        if let Some(dest) = op.work.destination()
+            && !self.account().grants.destinations.contains(&dest)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(op)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -113,11 +113,18 @@ impl Masks {
         Self { linear, radial, edit, done, show, hide, invert, remove, exposure, rotation, feather }
     }
 
-    pub fn sync(&self, mask: Option<GradientMask>, cx: &mut App) {
+    pub fn sync(&self, enabled: bool, mask: Option<GradientMask>, cx: &mut App) {
         let mask = mask.unwrap_or_default();
-        self.invert.update(cx, |toggle, cx| toggle.set_data(mask.inverted, cx));
+        for button in [&self.linear, &self.radial, &self.remove] {
+            button.update(cx, |button, cx| button.set_enabled(enabled, cx));
+        }
+        self.invert.update(cx, |toggle, cx| {
+            toggle.set_enabled(enabled, cx);
+            toggle.set_data(mask.inverted, cx);
+        });
         let mut sync = |slider: &Slider, value: f32| {
             slider.update(cx, |s, cx| {
+                s.set_enabled(enabled, cx);
                 if s.value() != value.round() {
                     s.set_value(value.round(), cx);
                 }

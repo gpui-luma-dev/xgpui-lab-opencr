@@ -7,6 +7,7 @@ use crate::engine::{
 use std::collections::{BTreeMap, VecDeque};
 
 pub mod operations;
+pub mod clients;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContextId(pub u64);
@@ -245,13 +246,18 @@ impl Session {
         }
     }
 
-    pub fn select(&mut self, context: ContextId, target: Target) -> Result<(), Rejection> {
+    fn can_select(&self, context: ContextId, target: Target) -> Result<(), Rejection> {
         if self.draft.is_some_and(|d| d.owner == context) {
             return Err(Rejection::EditInProgress);
         }
         if target == Target::Gradient && self.document.mask.is_none() {
             return Err(Rejection::MissingGradient);
         }
+        Ok(())
+    }
+
+    pub fn select(&mut self, context: ContextId, target: Target) -> Result<(), Rejection> {
+        self.can_select(context, target)?;
         self.targets.insert(context, target);
         Ok(())
     }
@@ -315,15 +321,33 @@ impl Session {
 
     /// All commands refer to the same starting snapshot. Errors include the zero-based index.
     pub fn batch(&mut self, context: ContextId, commands: &[Command]) -> Result<Snapshot, (usize, Rejection)> {
+        self.apply_batch(context, commands.iter().copied())
+    }
+
+    fn prepare_batch(
+        &self,
+        context: ContextId,
+        commands: impl ExactSizeIterator<Item = Command>,
+    ) -> Result<Document, (usize, Rejection)> {
         if commands.len() > MAX_BATCH {
             return Err((MAX_BATCH, Rejection::BatchTooLarge));
         }
         let before = self.snapshot(context);
         let mut next = self.document;
-        for (index, &command) in commands.iter().enumerate() {
+        for (index, command) in commands.enumerate() {
             before.stage(command, &mut next).map_err(|e| (index, e))?;
         }
-        self.record(context, if commands.len() == 1 { "Adjustment" } else { "Batch" }, next);
+        Ok(next)
+    }
+
+    fn apply_batch(
+        &mut self,
+        context: ContextId,
+        commands: impl ExactSizeIterator<Item = Command>,
+    ) -> Result<Snapshot, (usize, Rejection)> {
+        let label = if commands.len() == 1 { "Adjustment" } else { "Batch" };
+        let next = self.prepare_batch(context, commands)?;
+        self.record(context, label, next);
         Ok(self.snapshot(context))
     }
 

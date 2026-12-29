@@ -66,7 +66,9 @@ pub struct Viewport {
     monochrome: bool,
     original: original::Original,
     jpeg: Option<jpeg::Jpeg>,
-    editor: crate::editor::Session,
+    editor: crate::editor::clients::Host,
+    editor_origin: Option<std::time::Instant>,
+    editor_timer: Option<Task<()>>,
     clipping_warnings: bool,
     zone_mask: crate::engine::histogram::Zones,
     jpeg_preview: jpeg_preview::Preview,
@@ -137,6 +139,8 @@ impl Viewport {
             zone_mask: Default::default(),
             jpeg_preview: Default::default(),
             editor: Default::default(),
+            editor_origin: None,
+            editor_timer: None,
             develop: None,
             presenter: Presenter::default(),
             surface: Arc::default(),
@@ -197,7 +201,7 @@ impl Viewport {
     /// Any preview ends: what is taken is what is drawn.
     pub fn set_adjustments(&mut self, adjust: Adjustments, cx: &mut Context<Self>) {
         if adjust.gradient_mask != self.adjust.gradient_mask {
-            if self.editor.replace_mask(editing::DESKTOP, adjust.gradient_mask).is_err() {
+            if self.editor.transition(|s| s.replace_mask(editing::DESKTOP, adjust.gradient_mask)).is_err() {
                 return;
             }
             if adjust.gradient_mask.is_none() {
@@ -526,7 +530,7 @@ impl Viewport {
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
         if let Some(id) = self.histogram.latest {
-            let _ = self.editor.cancel_operation(editing::DESKTOP, id);
+            let _ = self.editor.transition(|s| s.cancel_operation(editing::DESKTOP, id));
         }
         self.histogram.invalidate_photo();
         self.original.clear(cx);
@@ -598,6 +602,8 @@ impl Viewport {
         self.jpeg_preview.reset_source(cx);
         self.gradient = Default::default();
         self.jpeg = jpeg;
+        self.editor_timer = None;
+        self.editor_origin = None;
         self.editor = Default::default();
         self.source = size;
         self.adjust = self.file_adjustments();

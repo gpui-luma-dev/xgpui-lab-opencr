@@ -30,7 +30,7 @@ impl Work {
         matches!(self, Self::Histogram | Self::Preview)
     }
 
-    fn destination(self) -> Option<Destination> {
+    pub(super) fn destination(self) -> Option<Destination> {
         match self {
             Self::Save(dest) | Self::Export(dest) => Some(dest),
             _ => None,
@@ -115,6 +115,7 @@ pub enum Error {
 
 #[derive(Default)]
 pub(super) struct Operations {
+    pub(super) sequence: u64,
     active: BTreeMap<OperationId, Operation>,
     finished: VecDeque<Operation>,
 }
@@ -122,6 +123,7 @@ pub(super) struct Operations {
 impl Operations {
     fn finish(&mut self, id: OperationId, outcome: Outcome) {
         let Some(mut op) = self.active.remove(&id) else { return };
+        self.sequence += 1;
         op.status = Status::Finished(outcome);
         if matches!(outcome, Outcome::Succeeded { .. }) {
             op.progress = 100;
@@ -158,21 +160,19 @@ impl Operations {
     }
 
     pub(super) fn disconnect(&mut self, owner: ContextId) {
-        self.resolve(Outcome::Cancelled, |op| op.owner == owner && op.status != Status::Writing);
+        self.resolve(Outcome::Cancelled, |op| op.owner == owner && op.work.destination().is_none());
     }
 }
 
 impl Session {
-    /// Pins the accepted document without acquiring the writer. A newer interactive
-    /// request replaces only this client's demand for the same output.
-    pub fn request(&mut self, owner: ContextId, work: Work) -> Result<OperationId, Error> {
+    pub(super) fn can_request(&self, owner: ContextId, work: Work) -> Result<(), Error> {
         if let Some(dest) = work.destination()
             && self.operations.active.values().any(|op| op.work.destination() == Some(dest))
         {
             return Err(Error::DestinationBusy);
         }
-        if work.interactive() {
-            self.operations.resolve(Outcome::Superseded, |op| op.owner == owner && op.work == work);
+        if work.interactive() && self.operations.active.values().any(|op| op.owner == owner && op.work == work) {
+            return Ok(());
         }
         if self.operations.active.len() >= MAX_PENDING
             || (!work.interactive()
@@ -180,6 +180,17 @@ impl Session {
         {
             return Err(Error::QueueFull);
         }
+        Ok(())
+    }
+
+    /// Pins the accepted document without acquiring the writer. A newer interactive
+    /// request replaces only this client's demand for the same output.
+    pub fn request(&mut self, owner: ContextId, work: Work) -> Result<OperationId, Error> {
+        self.can_request(owner, work)?;
+        if work.interactive() {
+            self.operations.resolve(Outcome::Superseded, |op| op.owner == owner && op.work == work);
+        }
+        self.operations.sequence += 1;
         let state = self.snapshot(owner);
         let draft = state.draft.filter(|d| work.interactive() && d.owner == owner);
         let input = Input {
@@ -212,6 +223,7 @@ impl Session {
         if op.status != Status::Queued {
             return None;
         }
+        self.operations.sequence += 1;
         op.status = Status::Running;
         op.attempt += 1;
         Some(Job { attempt: Attempt { operation: id, number: op.attempt }, work: op.work, input: op.input })
@@ -227,6 +239,7 @@ impl Session {
         }
         op.status = Status::Queued;
         op.progress = 0;
+        self.operations.sequence += 1;
         true
     }
 
@@ -237,7 +250,11 @@ impl Session {
         if percent > 100 || percent < op.progress {
             return false;
         }
+        if op.progress == percent {
+            return true;
+        }
         op.progress = percent;
+        self.operations.sequence += 1;
         true
     }
 
@@ -250,10 +267,11 @@ impl Session {
             return false;
         }
         op.status = Status::Writing;
+        self.operations.sequence += 1;
         true
     }
 
-    pub fn cancel_operation(&mut self, owner: ContextId, id: OperationId) -> Result<(), Error> {
+    pub(super) fn can_cancel_operation(&self, owner: ContextId, id: OperationId) -> Result<(), Error> {
         let op = self.operation(id).ok_or(Error::Unknown)?;
         if op.owner != owner {
             return Err(Error::NotOwner);
@@ -261,6 +279,11 @@ impl Session {
         if matches!(op.status, Status::Writing | Status::Finished(_)) {
             return Err(Error::TooLate);
         }
+        Ok(())
+    }
+
+    pub fn cancel_operation(&mut self, owner: ContextId, id: OperationId) -> Result<(), Error> {
+        self.can_cancel_operation(owner, id)?;
         self.operations.finish(id, Outcome::Cancelled);
         Ok(())
     }
