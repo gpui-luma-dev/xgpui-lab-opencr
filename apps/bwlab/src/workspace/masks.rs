@@ -85,13 +85,17 @@ impl Masks {
                 .range(range)
                 .step(1.)
                 .value(initial)
-                .on_value_changed(cx, move |this: &mut Workspace, _, value, cx| {
-                    this.viewport.update(cx, |v, cx| {
-                        if let Some(mut mask) = v.adjustments().gradient_mask {
+                .on_event(cx, move |this: &mut Workspace, event, cx| {
+                    this.slider_event(
+                        super::Tool::MaskSlider,
+                        event,
+                        |v, value| {
+                            let mut mask = v.adjustments().gradient_mask?;
                             edit(&mut mask, value);
-                            v.set_gradient_mask(Some(mask), cx);
-                        }
-                    });
+                            Some(super::Update::Mask(mask))
+                        },
+                        cx,
+                    );
                 })
                 .spawn(cx)
         };

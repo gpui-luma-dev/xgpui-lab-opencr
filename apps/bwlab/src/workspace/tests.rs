@@ -787,6 +787,12 @@ fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
     );
     drag(&mut cx, "levels-black", 30., 0.);
     assert!(state(&mut cx).point(Handle::Black)[0] > 0.09, "{:?}", state(&mut cx));
+    let edited = state(&mut cx);
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx), Levels::default());
+    click(&mut cx, "redo");
+    assert_eq!(state(&mut cx), edited);
     drag(&mut cx, "levels-high", -30., 0.);
     assert!(state(&mut cx).point(Handle::White)[0] < 0.91);
     drag(&mut cx, "levels-shadows", 0., -22.);
@@ -919,6 +925,10 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
         (full, clear)
     };
     let drawn = state(&mut cx).0.unwrap();
+    click(&mut cx, "undo");
+    assert_eq!(state(&mut cx), (Some(Default::default()), true));
+    click(&mut cx, "redo");
+    assert_eq!(state(&mut cx), (Some(drawn), true));
     let (full, clear) = endpoints(drawn);
     assert!((full[0] - 0.3).abs() < 0.01 && (clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
     click(&mut cx, "mask-hide");
@@ -1117,8 +1127,8 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
 
     use opencr_core::editor::{ContextId, Edit, Field, Session, Target};
     let mut script = Session::default();
-    let client = ContextId(1);
-    script.replace_mask(Some(Default::default()));
+    let client = ContextId(0);
+    script.replace_mask(client, Some(Default::default())).unwrap();
     script.select(client, Target::Gradient).unwrap();
     let command = script.snapshot(client).command(Edit::Set(Field::Brightness, 50));
     let expected = script.apply(client, command).unwrap();
@@ -1136,4 +1146,63 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     click(&mut cx, "basic-reset");
     assert_eq!(active(&mut cx), Default::default());
     assert_eq!(global(&mut cx), changed);
+}
+
+#[test]
+fn slider_drag_is_one_cancellable_history_entry() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let state =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    let before = state(&mut cx);
+    let bounds = cx.debug_bounds("basic-brightness").unwrap();
+    let start = bounds.center() + gpui::point(px(18.), px(0.));
+    let end = start + gpui::point(px(18.), px(0.));
+    let drag = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(start + gpui::point(px(7.), px(0.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    drag(&mut cx);
+    assert!(state(&mut cx).draft.unwrap().updates >= 2);
+    assert_eq!(state(&mut cx).revision, before.revision);
+    assert_eq!(state(&mut cx).committed.mask, before.committed.mask);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx), before);
+    drag(&mut cx);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let edited = state(&mut cx);
+    assert_eq!(edited.revision, before.revision + 1);
+    assert!(edited.basic().brightness > 0);
+    click(&mut cx, "undo");
+    assert_eq!(state(&mut cx).committed.mask, before.committed.mask);
+    cx.simulate_keystrokes("cmd-shift-z");
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx).committed.mask, edited.committed.mask);
+}
+
+#[test]
+fn lost_capture_discards_the_mask_preview_and_releases_the_writer() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let state =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    let start = state(&mut cx);
+    let slider = cx.debug_bounds("mask-exposure").unwrap();
+    let point = slider.center() + gpui::point(px(22.), px(0.));
+    cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_ne!(state(&mut cx).draft.unwrap().document, start.committed);
+    cx.simulate_mouse_move(slider.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx), start);
+    click(&mut cx, "mask-invert");
+    assert!(state(&mut cx).committed.mask.unwrap().inverted);
 }

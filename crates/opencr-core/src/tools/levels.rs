@@ -1,4 +1,5 @@
 //! Levels overlays its editable curve on the displayed histogram. Luma buttons own the drag handles and keyboard focus.
+use crate::editor::{Tool, Update};
 use gpui::{
     App, Bounds, DragMoveEvent, Empty, Entity, Hsla, IntoElement, KeyDownEvent, Pixels, Window, canvas, div,
     prelude::*, px, relative,
@@ -83,11 +84,15 @@ impl LevelsEditor {
                 })
                 .with_template_modifier(move |root, _| {
                     let viewport = owner.clone();
+                    let drag_owner = owner.clone();
                     root.debug_selector(move || id.into())
                         .size(px(18.))
                         .p_0()
                         .when_else(vertical(h), |root| root.cursor_row_resize(), |root| root.cursor_col_resize())
-                        .on_drag(LevelDrag { viewport: viewport_id, handle: h }, |_, _, _, cx| cx.new(|_| Empty))
+                        .on_drag(LevelDrag { viewport: viewport_id, handle: h }, move |_, _, _, cx| {
+                            let _ = drag_owner.update(cx, |view, cx| view.begin_edit(Tool::Levels, cx));
+                            cx.new(|_| Empty)
+                        })
                         .on_key_down(move |event: &KeyDownEvent, _, cx| {
                             let delta = match event.keystroke.key.as_str() {
                                 "left" | "down" => -1.,
@@ -145,7 +150,11 @@ impl LevelsEditor {
                     let p = plot_transform(event.bounds).inverse()
                         * Point::new(pos.x.as_f32().into(), pos.y.as_f32().into());
                     let value = if vertical(handle) { p.y } else { p.x } as f32;
-                    viewport.update(cx, |view, cx| view.move_level(handle, value, cx));
+                    viewport.update(cx, |view, cx| {
+                        let mut levels = view.levels();
+                        levels.move_to(handle, value);
+                        view.update_edit(Tool::Levels, Update::Levels(levels), cx);
+                    });
                 })
                 .child(div().absolute().inset_0().child(histogram(counts, ink)))
                 .child(

@@ -27,6 +27,7 @@ use crate::engine::{
 use crate::theme::LookExt;
 
 mod camera;
+mod editing;
 mod gradient;
 mod compare;
 mod histogram;
@@ -195,6 +196,18 @@ impl Viewport {
     /// editor (Develop's sliders, the Darkroom's field) snaps back instead of failing the frame.
     /// Any preview ends: what is taken is what is drawn.
     pub fn set_adjustments(&mut self, adjust: Adjustments, cx: &mut Context<Self>) {
+        if adjust.gradient_mask != self.adjust.gradient_mask {
+            if self.editor.replace_mask(editing::DESKTOP, adjust.gradient_mask).is_err() {
+                return;
+            }
+            if adjust.gradient_mask.is_none() {
+                self.gradient = Default::default();
+            }
+        }
+        self.project_adjustments(adjust, cx);
+    }
+
+    fn project_adjustments(&mut self, adjust: Adjustments, cx: &mut Context<Self>) {
         let asked = adjust;
         let adjust = asked.with_real_white();
         let previewed = self.preview.take().is_some();
@@ -213,7 +226,6 @@ impl Viewport {
             self.pause_gradient_overlay(cx);
         }
         let orientation = self.adjust.geometry.orientation;
-        self.editor.replace_mask(adjust.gradient_mask);
         self.adjust = adjust;
         // An edit is judged on the edited image.
         self.show_original = false;
@@ -725,7 +737,7 @@ impl Viewport {
             return;
         }
         if self.editing_gradient() {
-            self.press_gradient(event.position);
+            self.press_gradient(event.position, cx);
             return;
         }
         if event.click_count >= 2
@@ -765,7 +777,6 @@ impl Viewport {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent) {
-        self.end_gradient_drag();
         self.drag = None;
         self.crop_drag = None;
     }

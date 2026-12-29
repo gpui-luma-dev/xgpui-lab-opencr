@@ -59,7 +59,7 @@ impl Viewport {
     }
 
     pub fn levels(&self) -> Levels {
-        self.editor_snapshot().levels
+        self.displayed_document().levels
     }
 
     /// Apply one handle edit to the latest settings, including changes by other controls.
@@ -71,7 +71,9 @@ impl Viewport {
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
         if self.has_image() && self.levels() != levels {
-            self.editor.replace_levels(levels);
+            if self.editor.replace_levels(super::editing::DESKTOP, levels).is_err() {
+                return;
+            }
             self.levels_changed(cx);
         }
     }

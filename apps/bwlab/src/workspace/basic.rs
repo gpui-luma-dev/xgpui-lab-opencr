@@ -2,7 +2,7 @@
 use gpui::{App, Context, Entity, div, prelude::*, px};
 use lucide_svg_static::Icon;
 use opencr_core::{
-    editor::{Edit, Field},
+    editor::{Edit, Field, Tool, Update},
     engine::levels::BasicAdjustments,
     tools::ButtonFlag,
 };
@@ -133,8 +133,13 @@ impl Section {
                     .step(1.)
                     .value(0.)
                     .enabled(false)
-                    .on_value_changed(cx, move |this: &mut Workspace, _, value, cx| {
-                        this.viewport.update(cx, |v, cx| v.edit_basic(Edit::Set(field, value.round() as i8), cx));
+                    .on_event(cx, move |this: &mut Workspace, event, cx| {
+                        this.slider_event(
+                            Tool::Basic(field),
+                            event,
+                            |_, value| Some(Update::Value(value.round() as i8)),
+                            cx,
+                        );
                     })
                     .spawn(cx)
             })

@@ -1,11 +1,9 @@
 //! Transient editing state stays separate from the photo's gradient mask.
 use std::time::Duration;
-use crate::engine::levels::BasicAdjustments;
+use super::editing::DESKTOP;
 use super::*;
-use crate::editor::{ContextId, Edit, Snapshot, Target};
+use crate::editor::{Target, Tool, Update};
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
-
-const DESKTOP: ContextId = ContextId(0);
 
 const OVERLAY_DELAY: Duration = Duration::from_millis(500);
 
@@ -82,36 +80,9 @@ impl Viewport {
         }
     }
 
-    pub fn editor_snapshot(&self) -> Snapshot {
-        self.editor.snapshot(DESKTOP)
-    }
-
-    pub fn active_basic(&self) -> BasicAdjustments {
-        self.editor_snapshot().basic()
-    }
-
-    pub fn edit_basic(&mut self, edit: Edit, cx: &mut Context<Self>) {
-        if !self.has_image() {
-            return;
-        }
-        let before = self.editor_snapshot();
-        let Ok(after) = self.editor.apply(DESKTOP, before.command(edit)) else {
-            return;
-        };
-        if after.revision != before.revision {
-            match after.target {
-                Target::Photo => self.levels_changed(cx),
-                Target::Gradient => self.set_gradient_mask(after.mask, cx),
-            }
-        }
-    }
-
     pub fn set_gradient_mask(&mut self, mask: Option<GradientMask>, cx: &mut Context<Self>) {
         if !self.has_image() {
             return;
-        }
-        if mask.is_none() {
-            self.gradient = Editor::default();
         }
         self.set_adjustments(Adjustments { gradient_mask: mask, ..self.adjust }, cx);
     }
@@ -136,7 +107,7 @@ impl Viewport {
         })
     }
 
-    pub(super) fn press_gradient(&mut self, position: Point<Pixels>) {
+    pub(super) fn press_gradient(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(handles) = self.handles() else { return };
         let distance = |p: &Point<Pixels>| (p.x - position.x).as_f32().hypot((p.y - position.y).as_f32());
         self.gradient.drag = handles
@@ -148,11 +119,16 @@ impl Viewport {
             .or_else(|| {
                 self.photo_point(position).filter(|p| p.iter().all(|v| (0.0..=1.).contains(v))).map(Drag::Draw)
             });
+        if self.gradient.drag.is_some() {
+            self.begin_edit(Tool::Gradient, cx);
+        }
     }
 
     pub(super) fn move_gradient(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
-            self.gradient.drag = None;
+            if self.gradient.drag.is_some() {
+                self.cancel_edit(cx);
+            }
             return;
         }
         let (Some(drag), Some(mut mask), Some(p), Some(size)) =
@@ -203,7 +179,7 @@ impl Viewport {
                 }
             }
         }
-        self.set_gradient_mask(Some(mask), cx);
+        self.update_edit(Tool::Gradient, Update::Mask(mask), cx);
     }
 
     pub(super) fn end_gradient_drag(&mut self) {
