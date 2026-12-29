@@ -84,7 +84,7 @@ impl Histogram {
             if grayscale {
                 let pixel = index / 4;
                 let weight = ramp.weight((pixel % width) as f32 + 0.5, (pixel / width) as f32 + 0.5);
-                let gray = ramp.expose(jpeg_gray(r, g, b), weight);
+                let gray = ramp.adjust_gray(jpeg_gray(r, g, b), weight);
                 for bins in &mut channels {
                     bins[gray] += 1;
                 }

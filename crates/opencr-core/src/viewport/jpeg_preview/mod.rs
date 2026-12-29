@@ -119,7 +119,7 @@ impl Viewport {
         cx: &mut Context<Self>,
     ) {
         let preview = self.gradient_overlay_visible();
-        let mask = self.shown_adjustments().gradient_mask.filter(|m| preview || m.exposure != 0.);
+        let mask = self.shown_adjustments().gradient_mask.filter(|m| preview || m.has_edits());
         let request = self
             .jpeg
             .as_ref()

@@ -89,9 +89,9 @@ impl Tones {
         self.0.iter().map(|&tone| (tone != OUTSIDE).then_some(tone as usize))
     }
 
-    pub fn exposed_index(index: usize, ramp: crate::engine::gradient::Ramp, weight: f32) -> usize {
+    pub fn adjusted_index(index: usize, ramp: &crate::engine::gradient::Ramp, weight: f32) -> usize {
         let gray = (index + STEPS / 2) / STEPS;
-        let exposed = ramp.expose(gray, weight);
+        let exposed = ramp.adjust_gray(gray, weight);
         if exposed == gray { index } else { exposed * STEPS }
     }
 

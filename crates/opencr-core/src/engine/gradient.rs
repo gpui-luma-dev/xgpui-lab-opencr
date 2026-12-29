@@ -1,11 +1,14 @@
-//! One local exposure adjustment with a linear or radial selection.
+//! Local tone adjustments with a linear or radial selection.
 //! Positions are fractions of the shown photo. Rotation and distances use pixels.
+use super::levels::{BasicAdjustments, Levels};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradientMask {
     pub shape: Shape,
     pub inverted: bool,
     /// Stops at full coverage.
     pub exposure: f32,
+    pub basic: BasicAdjustments,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,11 +44,20 @@ impl Ellipse {
 
 impl Default for GradientMask {
     fn default() -> Self {
-        Self { shape: Shape::Linear { full: [0.5, 0.25], clear: [0.5, 0.75] }, inverted: false, exposure: 0. }
+        Self {
+            shape: Shape::Linear { full: [0.5, 0.25], clear: [0.5, 0.75] },
+            inverted: false,
+            exposure: 0.,
+            basic: Default::default(),
+        }
     }
 }
 
 impl GradientMask {
+    pub(crate) fn has_edits(self) -> bool {
+        self.exposure != 0. || self.basic != BasicAdjustments::default()
+    }
+
     pub fn invert(&mut self) {
         self.inverted = !self.inverted;
     }
@@ -54,10 +66,18 @@ impl GradientMask {
 /// The two rows project (x, y, 1) into gradient coordinates. The first row's
 /// last value is extra gain. The second encodes the radial edge (see WGSL).
 #[repr(C)]
-#[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Ramp {
     u: [f32; 4],
     v: [f32; 4],
+    // Encoded monochrome tones before the global Levels curve. All zero bypasses the table.
+    tones: [f32; 256],
+}
+
+impl Default for Ramp {
+    fn default() -> Self {
+        bytemuck::Zeroable::zeroed()
+    }
 }
 
 impl Ramp {
@@ -69,6 +89,11 @@ impl Ramp {
         let Some(mask) = mask else { return Self::default() };
         let [w, h] = size.map(|s| s as f32);
         let pixel = |[x, y]: [f32; 2]| [x * w, y * h];
+        let tones = if mask.basic == BasicAdjustments::default() {
+            [0.; 256]
+        } else {
+            Levels::default().with_basic(mask.basic).float_table()
+        };
         let gain = mask.exposure.exp2() - 1.;
         let row = |[x, y]: [f32; 2], [u, v]: [f32; 2], extra| {
             let (dx, dy) = (u - x, v - y);
@@ -82,7 +107,7 @@ impl Ramp {
         match mask.shape {
             Shape::Linear { full, clear } => {
                 let (full, clear) = if mask.inverted { (clear, full) } else { (full, clear) };
-                Self { u: row(transform(pixel(clear)), transform(pixel(full)), gain), v: [0.; 4] }
+                Self { u: row(transform(pixel(clear)), transform(pixel(full)), gain), v: [0.; 4], tones }
             }
             Shape::Radial(e) => {
                 let [x, y] = pixel(e.center);
@@ -95,12 +120,12 @@ impl Ramp {
                 let endpoint = |axis: [f32; 2], r| transform([x + axis[0] * r, y + axis[1] * r]);
                 // Zero denotes linear. +/-1 denotes a hard edge.
                 let edge = (1. + e.feather.clamp(0., 1.)) * if mask.inverted { -1. } else { 1. };
-                Self { u: row(center, endpoint(a, rx), gain), v: row(center, endpoint(b, ry), edge) }
+                Self { u: row(center, endpoint(a, rx), gain), v: row(center, endpoint(b, ry), edge), tones }
             }
         }
     }
 
-    pub fn weight(self, x: f32, y: f32) -> f32 {
+    pub fn weight(&self, x: f32, y: f32) -> f32 {
         let dot = |[a, b, c, _]: [f32; 4]| a * x + b * y + c;
         let u = dot(self.u);
         let edge = self.v[3];
@@ -115,13 +140,18 @@ impl Ramp {
         if edge < 0. { 1. - weight } else { weight }
     }
 
-    pub fn expose(self, gray: usize, weight: f32) -> usize {
+    pub fn adjust_gray(&self, gray: usize, weight: f32) -> usize {
         let gain = 1. + weight * self.u[3];
-        if gain == 1. {
+        let gray = if gain == 1. {
             gray
         } else {
             super::histogram::bin_of(super::histogram::LINEAR[gray] * gain)
+        };
+        if self.tones[255] == 0. || weight == 0. {
+            return gray;
         }
+        let value = gray as f32;
+        (value + weight * (self.tones[gray] * 255. - value)).round() as usize
     }
 }
 
@@ -133,7 +163,12 @@ mod tests {
     fn linear_mask_projects_in_photo_pixels() {
         let ramp = |clear| {
             Ramp::new(
-                Some(GradientMask { shape: Shape::Linear { full: [0., 0.], clear }, inverted: false, exposure: 1. }),
+                Some(GradientMask {
+                    shape: Shape::Linear { full: [0., 0.], clear },
+                    inverted: false,
+                    exposure: 1.,
+                    ..Default::default()
+                }),
                 [200, 100],
             )
         };
@@ -158,8 +193,12 @@ mod tests {
     #[test]
     fn radial_axes_feather_and_inversion_follow_photo_pixels() {
         let mut e = Ellipse { angle: 90., ..Default::default() };
-        let ramp =
-            |e, inverted| Ramp::new(Some(GradientMask { shape: Shape::Radial(e), inverted, exposure: 1. }), [200, 100]);
+        let ramp = |e, inverted| {
+            Ramp::new(
+                Some(GradientMask { shape: Shape::Radial(e), inverted, exposure: 1., ..Default::default() }),
+                [200, 100],
+            )
+        };
         let m = ramp(e, false);
         assert_eq!(m.weight(100., 50.), 1.);
         assert_eq!(m.weight(130., 50.), 0.);

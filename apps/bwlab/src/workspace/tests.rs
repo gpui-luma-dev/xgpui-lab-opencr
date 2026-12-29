@@ -1039,7 +1039,7 @@ fn gradient_editing_locks_the_photo_until_done() {
 }
 
 #[test]
-fn gradient_overlay_hides_on_exposure_and_global_adjustments() {
+fn gradient_overlay_hides_on_exposure_and_tone_adjustments() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
@@ -1087,4 +1087,33 @@ fn gradient_overlay_returns_only_after_the_last_adjustment() {
     click(&mut cx, "mask-done");
     wait(&mut cx, 600);
     assert!(cx.debug_bounds("mask-show").is_some(), "Done cancels restoration");
+}
+
+#[test]
+fn brightness_during_linear_edit_leaves_global_settings_alone() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let global = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
+    let before = global(&mut cx);
+    click(&mut cx, "mask-add");
+    let slider = cx.debug_bounds("basic-brightness").unwrap();
+    cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(global(&mut cx), before, "masked brightness changed the whole photo");
+    let active =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).active_basic()).unwrap();
+    let masked = active(&mut cx);
+    assert!(masked.brightness > 0);
+    click(&mut cx, "mask-done");
+    assert_eq!(active(&mut cx), before.basic());
+    let slider = cx.debug_bounds("basic-brightness").unwrap();
+    cx.simulate_click(slider.center() - gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    let changed = global(&mut cx);
+    assert!(changed.basic().brightness < 0);
+    click(&mut cx, "mask-edit");
+    assert_eq!(active(&mut cx), masked);
+    click(&mut cx, "basic-reset");
+    assert_eq!(active(&mut cx), Default::default());
+    assert_eq!(global(&mut cx), changed);
 }

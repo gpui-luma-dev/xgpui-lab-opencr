@@ -38,7 +38,7 @@ fn fragment(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Only the crop editor shows the whole frame, whose corners a turned image leaves empty.
     if (any(p < vec2<f32>(-0.5)) || any(p > view.image + 0.5)) { return view.background; }
     let footprint = 1.0 / view.zoom;
-    var color = vignette(shade(p, footprint), q);
+    var color = shade(p, q, footprint);
     // The final entry stays positive even with Whites at its minimum. Zero means bypass.
     if (view.levels[63].w > 0.0) {
         let index = srgb_encode(dot(color, view.display_luma.xyz)) * 255.0;

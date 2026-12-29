@@ -206,7 +206,8 @@ impl Viewport {
             return;
         }
         // Shape edits keep the overlay. Exposure and other image edits need a clear preview.
-        if adjust.gradient_mask.map(|m| m.exposure) != self.adjust.gradient_mask.map(|m| m.exposure)
+        if adjust.gradient_mask.map(|m| (m.exposure, m.basic))
+            != self.adjust.gradient_mask.map(|m| (m.exposure, m.basic))
             || adjust != (Adjustments { gradient_mask: adjust.gradient_mask, ..self.adjust })
         {
             self.pause_gradient_overlay(cx);

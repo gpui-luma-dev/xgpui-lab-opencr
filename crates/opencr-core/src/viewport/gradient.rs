@@ -1,5 +1,6 @@
 //! Transient editing state stays separate from the photo's gradient mask.
 use std::time::Duration;
+use crate::engine::levels::BasicAdjustments;
 use super::*;
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
 
@@ -68,6 +69,25 @@ impl Viewport {
             self.gradient.overlay = visible;
             self.render_frame(cx);
             cx.notify();
+        }
+    }
+
+    /// The Adjustments panel follows edit mode, independent of red overlay visibility.
+    pub fn active_basic(&self) -> BasicAdjustments {
+        if self.editing_gradient() {
+            self.adjust.gradient_mask.unwrap().basic
+        } else {
+            self.levels.basic()
+        }
+    }
+
+    pub fn set_active_basic(&mut self, basic: BasicAdjustments, cx: &mut Context<Self>) {
+        if self.editing_gradient() {
+            let mut mask = self.adjust.gradient_mask.unwrap();
+            mask.basic = basic;
+            self.set_gradient_mask(Some(mask), cx);
+        } else {
+            self.set_levels(self.levels.with_basic(basic), cx);
         }
     }
 

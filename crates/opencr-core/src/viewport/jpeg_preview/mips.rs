@@ -37,8 +37,8 @@ impl Mips {
         };
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {
             let [b, g, r, _] = pixel.0;
-            let gray =
-                table[ramp.expose(tone(r.into(), g.into(), b.into()), ramp.weight(x as f32 + 0.5, y as f32 + 0.5))];
+            let gray = table
+                [ramp.adjust_gray(tone(r.into(), g.into(), b.into()), ramp.weight(x as f32 + 0.5, y as f32 + 0.5))];
             *pixel = Rgba(super::render::warning(gray, request.clipping).unwrap_or([gray, gray, gray, 255]));
         }
         pixels

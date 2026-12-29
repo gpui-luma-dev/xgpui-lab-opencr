@@ -115,11 +115,11 @@ impl Section {
         let reset = icon_button(reset, Icon::RotateCcw, look)
             .on_activate(cx, move |this: &mut Workspace, cx| {
                 this.viewport.update(cx, |v, cx| {
-                    let mut basic = v.levels().basic();
+                    let mut basic = v.active_basic();
                     for (_, _, field) in rows {
                         *field(&mut basic) = 0;
                     }
-                    v.set_levels(v.levels().with_basic(basic), cx);
+                    v.set_active_basic(basic, cx);
                 });
             })
             .spawn(cx);
@@ -134,10 +134,9 @@ impl Section {
                     .enabled(false)
                     .on_value_changed(cx, move |this: &mut Workspace, _, value, cx| {
                         this.viewport.update(cx, |v, cx| {
-                            let levels = v.levels();
-                            let mut basic = levels.basic();
+                            let mut basic = v.active_basic();
                             *field(&mut basic) = value.round() as i8;
-                            v.set_levels(levels.with_basic(basic), cx);
+                            v.set_active_basic(basic, cx);
                         });
                     })
                     .spawn(cx)

@@ -64,7 +64,11 @@ impl Workspace {
             .whitespace_nowrap()
             .text_ellipsis()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(id.title());
+            .child(if id == PanelId::Adjustments && self.viewport.read(cx).editing_gradient() {
+                "Mask adjustments".into()
+            } else {
+                id.title()
+            });
         let mut handle = div()
             .relative()
             .flex_1()
@@ -117,7 +121,7 @@ impl Workspace {
         let body = div().flex_1().min_h_0().p(px(12.0));
         match id {
             PanelId::Masks => body.child(self.masks.view(chrome, self.viewport.read(cx))),
-            PanelId::Adjustments => body.child(self.basic.view(chrome, self.viewport.read(cx).levels().basic())),
+            PanelId::Adjustments => body.child(self.basic.view(chrome, self.viewport.read(cx).active_basic())),
             PanelId::Levels => body.child(self.levels.view(chrome, cx)),
             PanelId::Histogram => {
                 let counts = self.viewport.read(cx).histogram().cloned();

@@ -224,7 +224,12 @@ fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
     use crate::engine::gradient::{GradientMask, Shape, Ellipse};
     let photo = RgbaImage::from_pixel(9, 9, Rgba([100, 100, 100, 255]));
     let mut request = Request {
-        mask: Some(GradientMask { shape: Shape::Radial(Ellipse::default()), inverted: false, exposure: 1. }),
+        mask: Some(GradientMask {
+            shape: Shape::Radial(Ellipse::default()),
+            inverted: false,
+            exposure: 1.,
+            ..Default::default()
+        }),
         preview: false,
         levels: Levels::default(),
         grayscale: true,
@@ -244,4 +249,43 @@ fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
     let inverted = render(request);
     assert_eq!(inverted.get_pixel(4, 4)[0], 100);
     assert!(inverted.get_pixel(0, 0)[0] > 100);
+}
+
+#[test]
+fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
+    use gpui::AppContext;
+    use crate::{
+        engine::{gradient::GradientMask, levels::BasicAdjustments},
+        viewport::{Photo, jpeg::Jpeg},
+    };
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.extent = [8, 8];
+            let pixels = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
+            let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
+            v.camera = Camera { center: [4., 4.], zoom: 1. };
+            v.set_gradient_mask(Some(GradientMask::default()), cx);
+            v.edit_gradient(true, cx);
+            v.set_active_basic(BasicAdjustments { brightness: 50, ..Default::default() }, cx);
+            v.edit_gradient(false, cx);
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        let v = view.read(cx);
+        let frame = v.jpeg_preview.frame.as_ref().unwrap();
+        let bytes = frame.overlay.as_bytes(0).unwrap();
+        let gray = |y: usize| bytes[y * 8 * 4];
+        assert_eq!(gray(7), 100);
+        assert!(gray(0) > gray(4) && gray(4) > gray(7));
+        assert_eq!(frame.overview.as_ref().unwrap().as_bytes(0).unwrap(), bytes);
+        let mut counts = [0; 256];
+        for p in bytes.chunks_exact(4) {
+            counts[p[0] as usize] += 1;
+        }
+        assert_eq!(v.histogram().unwrap().channels[3], counts);
+    });
 }

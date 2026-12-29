@@ -51,7 +51,7 @@ impl Request {
                     let x = self.camera.center[0] + ((i as u32 % w) as f32 + 0.5 - w as f32 * 0.5) * step[0];
                     let y = self.camera.center[1] + ((i as u32 / w) as f32 + 0.5 - h as f32 * 0.5) * step[1];
                     weight = ramp.weight(x, y);
-                    gray = table[Tones::exposed_index(index, ramp, weight)];
+                    gray = table[Tones::adjusted_index(index, &ramp, weight)];
                 }
                 if self.preview {
                     let alpha = weight * 0.55;

@@ -55,6 +55,7 @@ struct View {
     display_to_lms: mat3x3<f32>, // linear Display P3 to Oklab's LMS
     gradient: vec4<f32>, // first projection row and extra gain
     radial: vec4<f32>, // second row and signed (1 + feather), zero for linear
+    local_tones: array<vec4<f32>, 64>, // masked brightness and contrast, before global Levels
     levels: array<vec4<f32>, 64>, // 256 encoded tones, all zero when bypassed
 }
 
@@ -534,8 +535,17 @@ fn vignette(color: vec3<f32>, q: vec2<f32>) -> vec3<f32> {
 }
 
 // The displayed color at working-image position `p`, for a pixel covering `footprint` image pixels.
-fn shade(p: vec2<f32>, footprint: f32) -> vec3<f32> {
-    return finish(scene_at(p, footprint), p, footprint);
+fn shade(p: vec2<f32>, q: vec2<f32>, footprint: f32) -> vec3<f32> {
+    let color = vignette(finish(scene_at(p, footprint), p, footprint), q);
+    if (view.local_tones[63].w == 0.0) { return color; }
+    let weight = gradient_weight(p);
+    if (weight == 0.0) { return color; }
+    let tone = srgb_encode(dot(color, view.display_luma.xyz));
+    let index = tone * 255.0;
+    let lo = u32(index);
+    let hi = min(lo + 1u, 255u);
+    let adjusted = mix(view.local_tones[lo / 4u][lo % 4u], view.local_tones[hi / 4u][hi % 4u], fract(index));
+    return vec3<f32>(srgb_decode(mix(tone, adjusted, weight)));
 }
 
 // How much of the pixel at `p` the shown target's mask takes; only for a shown target.

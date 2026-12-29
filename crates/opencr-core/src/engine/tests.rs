@@ -433,6 +433,7 @@ fn radial_mask_matches_cpu_coverage_for_rotated_and_inverted_ellipses() {
     let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
     let before = draw(&develop, &view);
     let mut mask = GradientMask {
+        basic: Default::default(),
         inverted: false,
         shape: Shape::Radial(Ellipse { radii: [0.35, 0.15], angle: 35., ..Default::default() }),
         exposure: 1.,
@@ -457,4 +458,28 @@ fn radial_mask_matches_cpu_coverage_for_rotated_and_inverted_ellipses() {
         }
         mask.invert();
     }
+}
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn masked_brightness_fades_to_unchanged_raw_pixels() {
+    use super::{gradient::GradientMask, levels::BasicAdjustments};
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, c| NEUTRAL[c as usize] * 0.18)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let mut view = View { viewport: [128, 128], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let before = draw(&develop, &view);
+    let mut mask =
+        GradientMask { basic: BasicAdjustments { brightness: 50, ..Default::default() }, ..Default::default() };
+    let [top, mid, bottom] = [16, 64, 112].map(|y| y * 128 + 64);
+    view.adjust.gradient_mask = Some(mask);
+    let edited = draw(&develop, &view);
+    assert_eq!(edited[bottom], before[bottom]);
+    assert!(edited[top][0] > edited[mid][0] && edited[mid][0] > before[mid][0]);
+    assert_ne!(histogram(&develop, adjust), histogram(&develop, view.adjust));
+    mask.invert();
+    view.adjust.gradient_mask = Some(mask);
+    let flipped = draw(&develop, &view);
+    assert_eq!(flipped[top], before[top]);
+    assert!(flipped[bottom][0] > before[bottom][0]);
 }
