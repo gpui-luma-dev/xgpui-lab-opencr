@@ -7513,7 +7513,6 @@ dependencies = [
 [[package]]
 name = "xgpui-luma"
 version = "1.1.0"
-source = "git+https://github.com/gpui-luma-dev/xgpui-luma?rev=10d48b20f9ab335be6d93b11d71f1595febe6c3e#10d48b20f9ab335be6d93b11d71f1595febe6c3e"
 dependencies = [
  "anyhow",
  "fasteval",
@@ -7536,7 +7535,6 @@ dependencies = [
 [[package]]
 name = "xgpui-luma-color"
 version = "1.1.0"
-source = "git+https://github.com/gpui-luma-dev/xgpui-luma?rev=10d48b20f9ab335be6d93b11d71f1595febe6c3e#10d48b20f9ab335be6d93b11d71f1595febe6c3e"
 dependencies = [
  "anyhow",
  "image",
@@ -7550,7 +7548,6 @@ dependencies = [
 [[package]]
 name = "xgpui-luma-look-radix"
 version = "1.1.0"
-source = "git+https://github.com/gpui-luma-dev/xgpui-luma?rev=10d48b20f9ab335be6d93b11d71f1595febe6c3e#10d48b20f9ab335be6d93b11d71f1595febe6c3e"
 dependencies = [
  "anyhow",
  "serde",
@@ -7563,7 +7560,6 @@ dependencies = [
 [[package]]
 name = "xgpui-luma-plot"
 version = "1.1.0"
-source = "git+https://github.com/gpui-luma-dev/xgpui-luma?rev=10d48b20f9ab335be6d93b11d71f1595febe6c3e#10d48b20f9ab335be6d93b11d71f1595febe6c3e"
 dependencies = [
  "xgpui",
  "xgpui-luma",
