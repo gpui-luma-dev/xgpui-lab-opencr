@@ -18,6 +18,7 @@ impl Viewport {
             return None;
         }
         let before = self.editor_snapshot();
+        let old_view = self.view_state();
         let now = cx.background_executor().now();
         let elapsed = now.duration_since(*self.editor_origin.get_or_insert(now));
         self.editor.advance_to(elapsed);
@@ -28,8 +29,22 @@ impl Viewport {
         } else if before != after {
             cx.notify();
         }
+        // A trusted embedding may also update the desktop context directly.
+        let view = self.view_state();
+        if view != old_view {
+            self.sync_compare_handle(old_view.comparison, cx);
+            if view.show_original != old_view.show_original {
+                self.apply_denoise();
+                self.request_histogram(cx);
+            }
+            if view.histogram_visible && !old_view.histogram_visible {
+                self.start_histogram_if_needed(cx);
+            }
+            self.render_frame(cx);
+            cx.notify();
+        }
         // Intermediate commits can retire jobs even if Undo restores the same values.
-        if before.revision != after.revision {
+        if before.revision != after.revision || view != old_view {
             self.renew_outputs(cx);
         }
         self.schedule_editor_timer(elapsed, cx);
@@ -98,6 +113,7 @@ impl Viewport {
         if before.mask != after.mask {
             if after.mask.is_none() {
                 self.gradient = Default::default();
+                self.update_view(|v| v.gradient_overlay = false);
             }
             self.project_adjustments(Adjustments { gradient_mask: after.mask, ..self.adjust }, cx);
         }

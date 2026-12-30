@@ -207,3 +207,34 @@ fn background_load_is_bounded_and_cannot_block_the_desktop() {
     assert!(s.operation(preview).is_none());
     assert!(s.dispatch(plot).is_some());
 }
+
+#[test]
+fn camera_updates_only_retire_the_owners_preview_and_original_also_replaces_counts() {
+    let mut session = Session::default();
+    let (preview, first) = start(&mut session, Work::Preview);
+    let (histogram, counts) = start(&mut session, Work::Histogram);
+    let (_, save) = start(&mut session, Work::Save(Destination(1)));
+    let desktop = session.request(LOCAL, Work::Preview).unwrap();
+    let mut view = session.view(REMOTE);
+    assert_eq!(first.input.view, Some(view));
+    assert_eq!(save.input.view, None);
+    view.show_status = false;
+    session.set_view(REMOTE, view).unwrap();
+    assert_eq!(session.operation(preview).unwrap().status, Status::Running);
+    let mut view = session.view(REMOTE);
+    view.pan([10., 4.]);
+    session.set_view(REMOTE, view).unwrap();
+    assert_eq!(session.operation(preview).unwrap().status, Status::Finished(Outcome::Superseded));
+    assert_eq!(session.complete(first.attempt, Completion::Derived), None);
+    assert_eq!(session.operation(histogram).unwrap().status, Status::Running);
+    let (_, next) = start(&mut session, Work::Preview);
+    assert_eq!(next.input.view, Some(session.view(REMOTE)));
+    let mut view = session.view(REMOTE);
+    view.show_original = true;
+    session.set_view(REMOTE, view).unwrap();
+    assert_eq!(session.complete(next.attempt, Completion::Derived), None);
+    assert_eq!(session.complete(counts.attempt, Completion::Derived), None);
+    assert!(session.dispatch(desktop).is_some());
+    assert!(session.begin_write(save.attempt));
+    assert_eq!(session.complete(save.attempt, Completion::Written), Some(Outcome::Succeeded { revision: 0 }));
+}

@@ -6,11 +6,10 @@ use xgpui_luma_look_radix as radix;
 
 use super::{Viewport, jpeg::Jpeg};
 use crate::engine::gpu::Split;
+use crate::editor::view::Comparison as SplitView;
 use SplitterOrientation::{Horizontal, Vertical};
 
 pub(super) struct Comparison {
-    axis: SplitterOrientation,
-    fraction: f32,
     start: f32,
     handle: Entity<DockSplitter>,
 }
@@ -58,11 +57,43 @@ impl Divider {
     }
 }
 
+fn split_axis(view: SplitView) -> SplitterOrientation {
+    match view {
+        SplitView::Vertical(_) => Vertical,
+        SplitView::Horizontal(_) => Horizontal,
+    }
+}
+
+fn split_view(axis: SplitterOrientation, fraction: f32) -> SplitView {
+    match axis {
+        Vertical => SplitView::Vertical(fraction),
+        Horizontal => SplitView::Horizontal(fraction),
+    }
+}
+
 impl Viewport {
     pub fn toggle_compare(&mut self, axis: SplitterOrientation, cx: &mut Context<Self>) -> bool {
-        if self.compare.as_ref().is_some_and(|c| c.axis == axis) {
-            self.compare = None;
+        let old = self.view_state().comparison;
+        let next = if old.map(split_axis) == Some(axis) {
+            None
         } else if self.has_image() {
+            Some(split_view(axis, 0.5))
+        } else {
+            return false;
+        };
+        self.update_view(|v| v.comparison = next);
+        self.sync_compare_handle(old, cx);
+        self.render_frame(cx);
+        cx.notify();
+        next.is_some()
+    }
+
+    pub(super) fn sync_compare_handle(&mut self, old: Option<SplitView>, cx: &mut Context<Self>) {
+        let next = self.view_state().comparison.map(split_axis);
+        if next == old.map(split_axis) {
+            return;
+        }
+        self.compare = next.map(|axis| {
             let handle = radix::dock_splitter_builder(&self.look, "image-compare", axis)
                 .template(radix::dock_splitter_template(true))
                 .aria_label("Original and current image")
@@ -71,14 +102,17 @@ impl Viewport {
                     root.debug_selector(|| "compare-divider".into()).bg(gpui::white()).shadow_sm()
                 })
                 .on_resize_started(cx, |this: &mut Self, _| {
-                    if let Some(c) = &mut this.compare {
-                        c.start = c.fraction;
+                    if let Some(view) = this.view_state().comparison
+                        && let Some(c) = &mut this.compare
+                    {
+                        c.start = view.fraction();
                     }
                 })
                 .on_resized(cx, |this: &mut Self, delta, cx| {
                     let Some(divider) = this.divider() else { return };
-                    if let Some(c) = &mut this.compare {
-                        c.fraction = (c.start + delta / divider.span()).clamp(0.0, 1.0);
+                    if let Some(c) = &this.compare {
+                        let fraction = (c.start + delta / divider.span()).clamp(0.0, 1.0);
+                        this.update_view(|v| v.comparison = Some(split_view(divider.axis, fraction)));
                         if this.jpeg.is_none() {
                             this.render_frame(cx);
                         }
@@ -86,15 +120,12 @@ impl Viewport {
                     }
                 })
                 .spawn(cx);
-            self.compare = Some(Comparison { axis, fraction: 0.5, start: 0.5, handle });
-        }
-        self.render_frame(cx);
-        cx.notify();
-        self.compare.is_some()
+            Comparison { start: 0.5, handle }
+        });
     }
 
     pub(super) fn divider(&self) -> Option<Divider> {
-        let compare = self.compare.as_ref()?;
+        let compare = self.view_state().comparison?;
         let origin = self.window_point([0.0, 0.0])?;
         let end = self.window_point([1.0, 1.0])?;
         let mut photo = Bounds::from_corners(origin, end).intersect(&self.bounds);
@@ -102,11 +133,11 @@ impl Viewport {
         if photo.size.width <= px(0.0) || photo.size.height <= px(0.0) {
             return None;
         }
-        let position = match compare.axis {
-            Vertical => photo.left() + photo.size.width * compare.fraction,
-            Horizontal => photo.top() + photo.size.height * compare.fraction,
+        let (axis, position) = match compare {
+            SplitView::Vertical(f) => (Vertical, photo.left() + photo.size.width * f),
+            SplitView::Horizontal(f) => (Horizontal, photo.top() + photo.size.height * f),
         };
-        Some(Divider { axis: compare.axis, photo, position })
+        Some(Divider { axis, photo, position })
     }
 
     pub(super) fn compare_handle(&self) -> Option<impl IntoElement + use<>> {

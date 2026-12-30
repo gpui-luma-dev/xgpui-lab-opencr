@@ -36,7 +36,7 @@ fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
     let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
     app.update(|cx| {
         view.update(cx, |v, cx| {
-            v.extent = [32, 32];
+            v.update_view(|view| view.extent = [32, 32]);
             let pixels = RgbaImage::from_pixel(32, 32, Rgba([128, 128, 128, 255]));
             let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
             v.install(Photo::Jpeg(Jpeg { image, size: [32, 32] }), cx).unwrap();
@@ -51,12 +51,12 @@ fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
             assert!(v.jpeg_preview.frame.is_some());
             let bounds = gpui::Bounds::new(Default::default(), gpui::size(gpui::px(32.), gpui::px(32.)));
             v.scale = 1.;
-            v.camera.zoom *= 1.02;
+            v.update_view(|view| view.camera.zoom *= 1.02);
             v.render_frame(cx);
             let (target, _) = v.jpeg_overlay(bounds).expect("zoom exposed the neutral image");
             assert_eq!(target.center(), bounds.center());
             assert_eq!(target.size.width, gpui::px(32. * 1.02));
-            v.camera.zoom /= 2.;
+            v.update_view(|view| view.camera.zoom /= 2.);
             v.render_frame(cx);
             let (target, _) = v.jpeg_overlay(bounds).unwrap();
             assert_eq!(target.size.width, gpui::px(32. * 0.51));
@@ -263,11 +263,11 @@ fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
     let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
     app.update(|cx| {
         view.update(cx, |v, cx| {
-            v.extent = [8, 8];
+            v.update_view(|view| view.extent = [8, 8]);
             let pixels = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
             let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
             v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
-            v.camera = Camera { center: [4., 4.], zoom: 1. };
+            v.update_view(|view| view.camera = Camera { center: [4., 4.], zoom: 1. });
             v.set_gradient_mask(Some(GradientMask::default()), cx);
             v.edit_gradient(true, cx);
             v.edit_basic(Edit::Set(Field::Brightness, 50), cx);
@@ -301,7 +301,7 @@ fn cancellation_immediately_removes_rendered_draft_and_rejects_its_late_replacem
     let tool = Tool::Basic(Field::Brightness);
     app.update(|cx| {
         view.update(cx, |v, cx| {
-            v.extent = [8, 8];
+            v.update_view(|view| view.extent = [8, 8]);
             let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
             let image = Arc::new(RenderImage::new([frame]));
             v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
@@ -345,7 +345,7 @@ fn edit_and_undo_in_one_client_visit_replace_the_superseded_preview() {
     let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
     app.update(|cx| {
         view.update(cx, |v, cx| {
-            v.extent = [8, 8];
+            v.update_view(|view| view.extent = [8, 8]);
             let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
             v.install(Photo::Jpeg(Jpeg { image: Arc::new(RenderImage::new([frame])), size: [8, 8] }), cx)
                 .unwrap();

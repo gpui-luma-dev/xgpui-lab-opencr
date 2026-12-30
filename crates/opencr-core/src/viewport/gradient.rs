@@ -9,7 +9,6 @@ const OVERLAY_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Editor {
-    overlay: bool,
     /// A pending restore temporarily suppresses the user's overlay choice.
     restore: Option<Task<()>>,
     drag: Option<Drag>,
@@ -22,7 +21,7 @@ enum Drag {
 
 impl Viewport {
     pub fn editing_gradient(&self) -> bool {
-        self.targets_gradient() && !self.show_original
+        self.targets_gradient() && !self.view_state().show_original
     }
 
     pub fn targets_gradient(&self) -> bool {
@@ -31,12 +30,13 @@ impl Viewport {
 
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
         let target = if active { Target::Gradient } else { Target::Photo };
-        if self.editor_snapshot().target != target || (!active && self.gradient.overlay) {
+        if self.editor_snapshot().target != target || (!active && self.view_state().gradient_overlay) {
             if self.editor.transition(|s| s.select(DESKTOP, target)).is_err() {
                 return;
             }
             self.drag = None;
-            self.gradient = Editor { overlay: active, ..Default::default() };
+            self.gradient = Editor::default();
+            self.update_view(|v| v.gradient_overlay = active);
             self.render_frame(cx);
             cx.notify();
         }
@@ -44,19 +44,19 @@ impl Viewport {
 
     /// The overlay is display-only and can be toggled independently of the handles.
     pub fn gradient_overlay_visible(&self) -> bool {
-        self.gradient.overlay
+        self.view_state().gradient_overlay
             && self.gradient.restore.is_none()
             && self.adjust.gradient_mask.is_some()
-            && !self.show_original
+            && !self.view_state().show_original
     }
 
     /// Each adjustment replaces the timer. Dropping the editor cancels it too.
     pub(super) fn pause_gradient_overlay(&mut self, cx: &mut Context<Self>) {
-        if !self.gradient.overlay {
+        if !self.view_state().gradient_overlay {
             return;
         }
         if !self.editing_gradient() {
-            self.gradient.overlay = false;
+            self.update_view(|v| v.gradient_overlay = false);
             return;
         }
         let delay = cx.background_executor().timer(OVERLAY_DELAY);
@@ -71,10 +71,11 @@ impl Viewport {
     }
 
     pub fn set_gradient_overlay(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.adjust.gradient_mask.is_some() && (self.gradient.overlay != visible || self.gradient.restore.is_some())
+        if self.adjust.gradient_mask.is_some()
+            && (self.view_state().gradient_overlay != visible || self.gradient.restore.is_some())
         {
             self.gradient.restore = None;
-            self.gradient.overlay = visible;
+            self.update_view(|v| v.gradient_overlay = visible);
             self.render_frame(cx);
             cx.notify();
         }

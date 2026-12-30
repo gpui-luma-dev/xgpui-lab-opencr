@@ -162,6 +162,7 @@ fn desktop_script_and_remote_agree_on_edits_history_and_operation_outcomes() {
     assert_eq!(states[3].0, Snapshot { revision: 4, ..states[1].0 });
     assert_eq!(states[3].1, states[1].1);
     let pinned = Input {
+        view: None,
         revision: 1,
         node: states[0].0.node,
         target: Target::Photo,
@@ -193,6 +194,57 @@ fn viewport_clients_cannot_queue_unimplemented_background_commands() {
             assert_eq!(client.run(Action::Save(FILE)), Err(Error::WorkerUnavailable(Worker::Save)));
             assert_eq!(client.run(Action::Export(FILE)), Err(Error::WorkerUnavailable(Worker::Export)));
             assert_eq!(client.run(Action::ComputeEdit), Err(Error::WorkerUnavailable(Worker::ComputeEdit)));
+        })
+        .unwrap();
+    });
+}
+
+#[test]
+fn desktop_zoom_and_comparison_leave_a_remote_camera_and_overlays_alone() {
+    use opencr_core::editor::view::Comparison;
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let (key, remote, desktop, document) = viewport.update(&mut cx, |v, cx| {
+        let desktop = v.view_state();
+        let document = v.editor_snapshot();
+        let (key, remote) = v
+            .with_editor(cx, |host| {
+                let key = host.connect(ClientId(7), Grants::default());
+                let mut client = host.client(key).unwrap();
+                let mut view = client.query().view_state;
+                view.extent = [320, 240];
+                view.fit([1200, 800]);
+                view.pan([15., -5.]);
+                view.zone_mask.toggle(3);
+                view.show_original = true;
+                view.comparison = Some(Comparison::Horizontal(0.25));
+                client.run(Action::SetView(view)).unwrap();
+                (key, client.query().view_state)
+            })
+            .unwrap();
+        assert_eq!(v.view_state(), desktop);
+        (key, remote, desktop, document)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("compare-divider").is_none());
+    click(&mut cx, "tool-compare");
+    let position = cx.debug_bounds("photo").unwrap().center() + gpui::point(px(50.), px(0.));
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(200.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    viewport.update(&mut cx, |v, cx| {
+        let updated = v.view_state();
+        assert!(updated.camera.zoom > desktop.camera.zoom);
+        assert!(!updated.fitted);
+        assert_eq!(updated.comparison, Some(Comparison::Vertical(0.5)));
+        assert_eq!(v.editor_snapshot(), document);
+        v.with_editor(cx, |host| {
+            assert_eq!(host.session().view(opencr_core::editor::ContextId(0)), updated);
+            assert_eq!(host.client(key).unwrap().query().view_state, remote);
         })
         .unwrap();
     });

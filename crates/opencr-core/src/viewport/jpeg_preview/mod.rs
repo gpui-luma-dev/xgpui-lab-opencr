@@ -119,9 +119,10 @@ impl Viewport {
     pub(super) fn jpeg_overlay(&self, bounds: Bounds<Pixels>) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
         let current = self.jpeg_preview.frame.as_ref()?;
         let frame = current.request;
-        let ratio = self.camera.zoom / frame.camera.zoom;
+        let camera = self.view_state().camera;
+        let ratio = camera.zoom / frame.camera.zoom;
         let origin = |axis: usize| {
-            self.window_length(frame.camera.center[axis] - self.camera.center[axis])
+            self.window_length(frame.camera.center[axis] - camera.center[axis])
                 - px(frame.extent[axis] as f32 * 0.5 * ratio / self.scale)
         };
         let dimensions = frame.extent.map(|v| px(v as f32 * ratio / self.scale));
@@ -136,6 +137,7 @@ impl Viewport {
         clipping: bool,
         cx: &mut Context<Self>,
     ) {
+        let view = self.view_state();
         let preview = self.gradient_overlay_visible();
         let mask = self.shown_adjustments().gradient_mask.filter(|m| preview || m.has_edits());
         let request = self
@@ -143,7 +145,7 @@ impl Viewport {
             .as_ref()
             .filter(|_| {
                 (mask.is_some() || clipping || zones.bits() != 0 || levels != Levels::default())
-                    && !self.extent.contains(&0)
+                    && !view.extent.contains(&0)
             })
             .map(|jpeg| Request {
                 mask,
@@ -152,8 +154,8 @@ impl Viewport {
                 grayscale: self.jpeg_grayscale(),
                 clipping,
                 photo: jpeg.image.id,
-                camera: self.camera,
-                extent: self.extent,
+                camera: view.camera,
+                extent: view.extent,
                 zones,
             });
         if self.jpeg_preview.requested == request && !self.obsolete(self.jpeg_preview.latest) {

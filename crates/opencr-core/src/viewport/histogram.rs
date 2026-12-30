@@ -13,7 +13,6 @@ use crate::engine::{
 
 #[derive(Default)]
 pub(super) struct Meter {
-    hidden: bool,
     counts: Option<Arc<Histogram>>,
     mapped: Option<Arc<Histogram>>,
     task: Option<Task<()>>,
@@ -46,8 +45,8 @@ impl Meter {
 
 impl Viewport {
     pub fn set_zone_mask(&mut self, zones: Zones, cx: &mut Context<Self>) {
-        if self.zone_mask != zones {
-            self.zone_mask = zones;
+        if self.view_state().zone_mask != zones {
+            self.update_view(|v| v.zone_mask = zones);
             self.render_frame(cx);
             cx.notify();
         }
@@ -55,7 +54,7 @@ impl Viewport {
 
     /// Original view bypasses Levels in the JPEG, RAW and histogram paths.
     pub(super) fn displayed_levels(&self) -> Levels {
-        if self.show_original {
+        if self.view_state().show_original {
             Levels::default()
         } else {
             self.levels()
@@ -110,7 +109,7 @@ impl Viewport {
 
     /// Workspaces with a permanently visible plot need no visibility updates.
     pub fn set_histogram_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.histogram.hidden = !visible;
+        self.update_view(|v| v.histogram_visible = visible);
         self.start_histogram_if_needed(cx);
     }
 
@@ -126,9 +125,9 @@ impl Viewport {
         self.start_histogram_if_needed(cx);
     }
 
-    fn start_histogram_if_needed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_histogram_if_needed(&mut self, cx: &mut Context<Self>) {
         let meter = &self.histogram;
-        if meter.hidden || meter.task.is_some() || !matches!(self.state, State::Ready { .. }) {
+        if !self.view_state().histogram_visible || meter.task.is_some() || !matches!(self.state, State::Ready { .. }) {
             return;
         }
 
@@ -181,13 +180,13 @@ impl Viewport {
                 match result {
                     Ok(counts)
                         if matches!(outcome, Some(Outcome::Succeeded { .. }))
-                            || (!this.histogram.hidden
+                            || (this.view_state().histogram_visible
                                 && this.editor.session().intermediate(attempt, this.histogram.latest)) =>
                     {
                         this.histogram.draft = job.input.draft;
                         this.histogram.counts = Some(Arc::new(counts));
                         this.remap_histogram();
-                        if !this.histogram.hidden {
+                        if this.view_state().histogram_visible {
                             cx.notify();
                         }
                     }

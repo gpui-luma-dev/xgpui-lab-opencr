@@ -26,7 +26,6 @@ use crate::engine::{
 };
 use crate::theme::LookExt;
 
-mod camera;
 mod editing;
 mod gradient;
 mod compare;
@@ -36,7 +35,8 @@ mod original;
 mod jpeg_preview;
 mod crop;
 
-pub use camera::Camera;
+pub use crate::editor::view::Camera;
+use crate::editor::view::ViewState;
 use crop::{CROP_FIT, CropDrag, paint_crop};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,8 +69,6 @@ pub struct Viewport {
     editor: crate::editor::clients::Host,
     editor_origin: Option<std::time::Instant>,
     editor_timer: Option<Task<()>>,
-    clipping_warnings: bool,
-    zone_mask: crate::engine::histogram::Zones,
     jpeg_preview: jpeg_preview::Preview,
     look: Arc<Look>,
     develop: Option<Develop>,
@@ -83,16 +81,9 @@ pub struct Viewport {
     render_error: Option<SharedString>,
     /// The name of the file last opened, kept once it has loaded.
     file_name: Option<SharedString>,
-    /// Draw the display's color status in the corner. A layout that puts its own readouts there hides it.
-    show_status: bool,
-    /// Show the window around the photo, not the engine's dark surround.
-    clear_surround: bool,
     /// Logical margins used only when fitting, never for painting or hit testing.
     fit_insets: gpui::Edges<Pixels>,
     center_locked: bool,
-    camera: Camera,
-    /// Whether the camera still shows the whole image, so a resize refits it.
-    fitted: bool,
     /// The size of what is shown: the cropped, turned image, or the whole frame while cropping.
     image: Option<[u32; 2]>,
     /// The demosaiced image's size, and which way up its file says it is.
@@ -109,17 +100,11 @@ pub struct Viewport {
     adjust: Adjustments,
     /// Adjustments drawn in place of `adjust` without taking them: a look under the pointer.
     preview: Option<Adjustments>,
-    /// Show the file as it opened instead of with the current adjustments, for comparison.
-    show_original: bool,
-    /// Show a color target's mask on the photo.
-    overlay: Option<Overlay>,
     /// The next press on the image picks its color instead of panning.
     picking: bool,
     pick_task: Option<Task<()>>,
     as_shot: Option<WhiteBalance>,
     histogram: histogram::Meter,
-    /// The viewport in physical pixels.
-    extent: [u32; 2],
     bounds: Bounds<Pixels>,
     scale: f32,
     drag: Option<Point<Pixels>>,
@@ -135,8 +120,6 @@ impl Viewport {
             monochrome: false,
             original: Default::default(),
             jpeg: None,
-            clipping_warnings: false,
-            zone_mask: Default::default(),
             jpeg_preview: Default::default(),
             editor: Default::default(),
             editor_origin: None,
@@ -148,12 +131,8 @@ impl Viewport {
             state: State::Empty,
             render_error: None,
             file_name: None,
-            show_status: true,
-            clear_surround: false,
             fit_insets: Default::default(),
             center_locked: false,
-            camera: Camera { center: [0.0; 2], zoom: 1.0 },
-            fitted: true,
             image: None,
             source: [1, 1],
             file_orientation: Orientation::default(),
@@ -164,18 +143,36 @@ impl Viewport {
             gradient: Default::default(),
             adjust: Adjustments::default(),
             preview: None,
-            show_original: false,
-            overlay: None,
             picking: false,
             pick_task: None,
             as_shot: None,
             histogram: Default::default(),
-            extent: [0, 0],
             bounds: Bounds::default(),
             scale: 1.0,
             drag: None,
             task: None,
         }
+    }
+
+    /// The desktop context's current view. Other clients have independent views.
+    pub fn view_state(&self) -> ViewState {
+        self.editor.session().view(editing::DESKTOP)
+    }
+
+    fn update_view(&mut self, change: impl FnOnce(&mut ViewState)) {
+        let mut view = self.view_state();
+        change(&mut view);
+        if let Err(error) = self.editor.transition(|s| s.set_view(editing::DESKTOP, view)) {
+            log::warn!("invalid viewport update: {error:?}");
+        }
+    }
+
+    fn refit(&mut self, image: [u32; 2]) {
+        let camera = self.fit(image);
+        self.update_view(|view| {
+            view.camera = camera;
+            view.fitted = true;
+        });
     }
 
     pub fn has_image(&self) -> bool {
@@ -206,6 +203,7 @@ impl Viewport {
             }
             if adjust.gradient_mask.is_none() {
                 self.gradient = Default::default();
+                self.update_view(|v| v.gradient_overlay = false);
             }
         }
         self.project_adjustments(adjust, cx);
@@ -232,7 +230,7 @@ impl Viewport {
         let orientation = self.adjust.geometry.orientation;
         self.adjust = adjust;
         // An edit is judged on the edited image.
-        self.show_original = false;
+        self.update_view(|v| v.show_original = false);
         self.layout(orientation != adjust.geometry.orientation);
         self.apply_denoise();
         self.render_frame(cx);
@@ -276,7 +274,7 @@ impl Viewport {
     pub fn photo_point(&self, position: Point<Pixels>) -> Option<[f32; 2]> {
         let image = self.image?;
         let [x, y] = self.physical(position);
-        let Camera { center, zoom } = self.camera;
+        let Camera { center, zoom } = self.view_state().camera;
         Some([(center[0] + x / zoom) / image[0] as f32, (center[1] + y / zoom) / image[1] as f32])
     }
 
@@ -284,7 +282,7 @@ impl Viewport {
     /// `None` with no photo.
     pub fn window_point(&self, photo: [f32; 2]) -> Option<Point<Pixels>> {
         let image = self.image?;
-        let Camera { center, zoom } = self.camera;
+        let Camera { center, zoom } = self.view_state().camera;
         let physical =
             [(photo[0] * image[0] as f32 - center[0]) * zoom, (photo[1] * image[1] as f32 - center[1]) * zoom];
         let middle = self.bounds.center();
@@ -293,7 +291,7 @@ impl Viewport {
 
     /// How long this many pixels of the shown photo are in the window.
     pub fn window_length(&self, photo: f32) -> Pixels {
-        px(photo * self.camera.zoom / self.scale)
+        px(photo * self.view_state().camera.zoom / self.scale)
     }
 
     pub fn file_name(&self) -> Option<&SharedString> {
@@ -301,21 +299,21 @@ impl Viewport {
     }
 
     pub fn set_show_status(&mut self, show: bool, cx: &mut Context<Self>) {
-        if self.show_status != show {
-            self.show_status = show;
+        if self.view_state().show_status != show {
+            self.update_view(|v| v.show_status = show);
             cx.notify();
         }
     }
 
     /// Let what is behind the viewport show around the photo.
     pub fn set_clear_surround(&mut self, clear: bool, cx: &mut Context<Self>) {
-        self.clear_surround = clear;
+        self.update_view(|v| v.clear_surround = clear);
         self.render_frame(cx);
         cx.notify();
     }
 
     pub fn showing_original(&self) -> bool {
-        self.show_original
+        self.view_state().show_original
     }
 
     /// Switch between the current adjustments and the file as it opened. The adjustments are kept.
@@ -325,7 +323,7 @@ impl Viewport {
         }
         // The comparison is of pictures, not of crop editors.
         self.finish_crop(cx);
-        self.show_original = !self.show_original;
+        self.update_view(|v| v.show_original = !v.show_original);
         self.apply_denoise();
         self.render_frame(cx);
         self.request_histogram(cx);
@@ -334,8 +332,8 @@ impl Viewport {
 
     /// Show a color target's mask on the photo, or stop with `None`.
     pub fn set_overlay(&mut self, overlay: Option<Overlay>, cx: &mut Context<Self>) {
-        if self.overlay != overlay {
-            self.overlay = overlay;
+        if self.view_state().overlay != overlay {
+            self.update_view(|v| v.overlay = overlay);
             self.render_frame(cx);
             cx.notify();
         }
@@ -343,7 +341,7 @@ impl Viewport {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn overlay(&self) -> Option<Overlay> {
-        self.overlay
+        self.view_state().overlay
     }
 
     /// Have the next press on the image pick its color, or stop waiting for one.
@@ -364,12 +362,13 @@ impl Viewport {
     fn pick(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(image) = self.image else { return };
         let [x, y] = self.physical(position);
-        let at = [self.camera.center[0] + x / self.camera.zoom, self.camera.center[1] + y / self.camera.zoom];
+        let Camera { center, zoom } = self.view_state().camera;
+        let at = [center[0] + x / zoom, center[1] + y / zoom];
         if at[0] < 0.0 || at[1] < 0.0 || at[0] >= image[0] as f32 || at[1] >= image[1] as f32 {
             return;
         }
         let Some(develop) = &self.develop else { return };
-        let footprint = (1.0 / self.camera.zoom).max(PICK_FOOTPRINT);
+        let footprint = (1.0 / zoom).max(PICK_FOOTPRINT);
         let job = match develop.start_probe(self.drawn_adjustments(), at, footprint) {
             Ok(job) => job,
             Err(error) => {
@@ -392,7 +391,7 @@ impl Viewport {
 
     /// What the image is drawn with.
     fn shown_adjustments(&self) -> Adjustments {
-        if !self.show_original {
+        if !self.view_state().show_original {
             return self.preview.unwrap_or(self.adjust);
         }
         // Lens correction and the geometry move pixels, so they stay as set to keep the two images
@@ -419,8 +418,8 @@ impl Viewport {
 
     fn refresh_framing(&mut self) {
         if let Some(image) = self.image {
-            if self.fitted {
-                self.camera = self.fit(image);
+            if self.view_state().fitted {
+                self.refit(image);
             } else if self.center_locked {
                 self.center_image(image);
             }
@@ -428,14 +427,17 @@ impl Viewport {
     }
 
     fn center_image(&mut self, image: [u32; 2]) {
-        self.camera.center = image.map(|size| size as f32 / 2.0);
-        self.camera.pan(self.fit_geometry().1);
+        let offset = self.fit_geometry().1;
+        self.update_view(|v| {
+            v.camera.center = image.map(|size| size as f32 / 2.0);
+            v.camera.pan(offset);
+        });
     }
 
     /// Fit inside the unobstructed part of a canvas while allowing pan and zoom across all of it.
     pub fn set_fit_insets(&mut self, insets: gpui::Edges<Pixels>, cx: &mut Context<Self>) {
         self.fit_insets = insets;
-        if self.fitted || self.center_locked {
+        if self.view_state().fitted || self.center_locked {
             self.refresh_framing();
             self.render_frame(cx);
             cx.notify();
@@ -455,8 +457,8 @@ impl Viewport {
             }
         };
         let margins = self.fit_insets;
-        let (width, dx) = axis(self.extent[0], margins.left, margins.right);
-        let (height, dy) = axis(self.extent[1], margins.top, margins.bottom);
+        let (width, dx) = axis(self.view_state().extent[0], margins.left, margins.right);
+        let (height, dy) = axis(self.view_state().extent[1], margins.top, margins.bottom);
         ([width, height], [dx, dy])
     }
 
@@ -479,9 +481,8 @@ impl Viewport {
         let size = self.drawn_adjustments().geometry.frame(self.source).size;
         let changed = self.image != Some(size);
         self.image = Some(size);
-        if refit || (self.fitted && changed) {
-            self.fitted = true;
-            self.camera = self.fit(size);
+        if refit || (self.view_state().fitted && changed) {
+            self.refit(size);
         } else if changed && self.center_locked {
             self.center_image(size);
         }
@@ -512,7 +513,7 @@ impl Viewport {
 
     /// Mark the two endpoint bins of the edited image without changing its pixels.
     pub fn with_clipping_warnings(mut self) -> Self {
-        self.clipping_warnings = true;
+        self.update_view(|v| v.clipping_warnings = true);
         self
     }
 
@@ -604,21 +605,23 @@ impl Viewport {
         self.jpeg = jpeg;
         self.editor_timer = None;
         self.editor_origin = None;
+        let previous = self.view_state();
         self.editor = Default::default();
+        self.update_view(|v| {
+            *v = ViewState { revision: 0, show_original: false, gradient_overlay: false, fitted: true, ..previous }
+        });
         self.source = size;
         self.adjust = self.file_adjustments();
         if self.monochrome {
             self.adjust.saturation = -1.0;
         }
         self.preview = None;
-        self.show_original = false;
         self.cropping = None;
         self.crop_drag = None;
         self.crop_ratio = None;
-        self.fitted = true;
         let shown = self.adjust.geometry.frame(size).size;
         self.image = Some(shown);
-        self.camera = self.fit(shown);
+        self.refit(shown);
         self.apply_denoise();
         self.state = State::Ready { label, size };
         Ok(())
@@ -658,29 +661,31 @@ impl Viewport {
     }
 
     fn render_frame(&mut self, cx: &mut Context<Self>) {
-        let zones = if self.show_original {
+        let state = self.view_state();
+        let zones = if state.show_original {
             Default::default()
         } else {
-            self.zone_mask
+            state.zone_mask
         };
         let levels = self.displayed_levels();
-        let clipping = self.clipping_warnings && !self.show_original;
+        let clipping = state.clipping_warnings && !state.show_original;
         self.refresh_jpeg_preview(levels, zones, clipping, cx);
         let adjust = self.drawn_adjustments();
         let preview_gradient = self.gradient_overlay_visible();
         let split = self.divider().map(|divider| divider.physical(self.scale));
-        let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !self.extent.contains(&0)) else {
+        let (Some(develop), true) = (&mut self.develop, self.image.is_some() && !state.extent.contains(&0)) else {
             return;
         };
         // The comparison shows the file as it opened, with no mask over it.
-        let overlay = self.overlay.filter(|_| !self.show_original);
-        let view = View { viewport: self.extent, center: self.camera.center, zoom: self.camera.zoom, adjust, overlay };
+        let overlay = state.overlay.filter(|_| !state.show_original);
+        let view =
+            View { viewport: state.extent, center: state.camera.center, zoom: state.camera.zoom, adjust, overlay };
         develop.preview_gradient = preview_gradient;
         develop.set_levels(levels);
         develop.set_split(split);
         develop.set_zone_mask(zones);
         develop.set_clipping_warnings(clipping);
-        develop.set_clear_surround(self.clear_surround);
+        develop.set_clear_surround(state.clear_surround);
         match self.presenter.render(develop, &view) {
             Ok(Some(surface)) => {
                 *self.surface.lock().unwrap_or_else(|error| error.into_inner()) = Some(surface);
@@ -701,10 +706,10 @@ impl Viewport {
         self.bounds = bounds;
         self.scale = scale;
         let retry = self.retry.load(Ordering::Acquire);
-        if extent == self.extent && !retry {
+        if extent == self.view_state().extent && !retry {
             return;
         }
-        self.extent = extent;
+        self.update_view(|v| v.extent = extent);
         if !extent.contains(&0) {
             self.refresh_framing();
         }
@@ -730,8 +735,7 @@ impl Viewport {
         } else {
             self.physical(event.position)
         };
-        self.camera.zoom_at(anchor, factor, min);
-        self.fitted = false;
+        self.update_view(|v| v.zoom_at(anchor, factor, min));
         self.render_frame(cx);
         cx.notify();
     }
@@ -752,8 +756,7 @@ impl Viewport {
         if event.click_count >= 2
             && let Some(image) = self.image
         {
-            self.camera = self.fit(image);
-            self.fitted = true;
+            self.refit(image);
             self.render_frame(cx);
             cx.notify();
             return;
@@ -779,8 +782,8 @@ impl Viewport {
         }
         let delta = point(event.position.x - last.x, event.position.y - last.y);
         self.drag = Some(event.position);
-        self.camera.pan([delta.x.as_f32() * self.scale, delta.y.as_f32() * self.scale]);
-        self.fitted = false;
+        let delta = [delta.x.as_f32() * self.scale, delta.y.as_f32() * self.scale];
+        self.update_view(|v| v.pan(delta));
         self.render_frame(cx);
         cx.notify();
     }
@@ -811,7 +814,7 @@ impl Render for Viewport {
             .id("opencr-viewport")
             .size_full()
             .relative()
-            .when(!self.clear_surround, |viewport| viewport.bg(chrome.content_background))
+            .when(!self.view_state().clear_surround, |viewport| viewport.bg(chrome.content_background))
             .when(self.picking || self.editing_gradient(), |viewport| viewport.cursor(CursorStyle::Crosshair))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(event, cx)))
             .on_mouse_down(
@@ -853,7 +856,7 @@ impl Render for Viewport {
                 .size_full(),
             )
             .children(self.compare_handle())
-            .children(self.show_status.then(|| {
+            .children(self.view_state().show_status.then(|| {
                 div()
                     .debug_selector(|| "opencr-color-status".into())
                     .absolute()
@@ -869,7 +872,7 @@ impl Render for Viewport {
                     .text_color(chrome.muted_text)
                     .child(display)
             }))
-            .children(self.show_original.then(|| {
+            .children(self.view_state().show_original.then(|| {
                 div()
                     .debug_selector(|| "opencr-original-badge".into())
                     .absolute()

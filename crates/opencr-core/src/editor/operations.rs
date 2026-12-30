@@ -1,5 +1,6 @@
 //! Session-owned decisions about work. The host dispatches jobs outside the
 //! transition and keeps physical worker slots until the jobs actually return.
+use super::view::ViewState;
 use super::{ContextId, Document, Edit, NodeId, Rejection, Session, Target, TransactionId};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +41,8 @@ impl Work {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Input {
+    /// Only interactive outputs depend on the requesting client's view.
+    pub view: Option<ViewState>,
     pub revision: u64,
     pub node: NodeId,
     pub target: Target,
@@ -147,6 +150,20 @@ impl Operations {
             .filter(|op| op.attempt == attempt.number && matches!(op.status, Status::Running | Status::Writing))
     }
 
+    pub(super) fn invalidate_view(&mut self, owner: ContextId, old: ViewState, new: ViewState) {
+        // Composited chrome and split position do not affect sampled JPEG pixels.
+        let original = old.show_original != new.show_original;
+        let preview = original
+            || old.camera != new.camera
+            || old.extent != new.extent
+            || old.zone_mask != new.zone_mask
+            || old.clipping_warnings != new.clipping_warnings
+            || old.gradient_overlay != new.gradient_overlay;
+        self.resolve(Outcome::Superseded, |op| {
+            op.owner == owner && ((op.work == Work::Preview && preview) || (op.work == Work::Histogram && original))
+        });
+    }
+
     pub(super) fn invalidate_outputs(&mut self, owner: Option<ContextId>, old: Document, new: Document) {
         // Histogram counts precede Levels. The adapter remaps them at display time.
         self.resolve(Outcome::Superseded, |op| {
@@ -194,6 +211,7 @@ impl Session {
         let state = self.snapshot(owner);
         let draft = state.draft.filter(|d| work.interactive() && d.owner == owner);
         let input = Input {
+            view: work.interactive().then(|| self.view(owner)),
             revision: state.revision,
             node: state.node,
             target: state.target,

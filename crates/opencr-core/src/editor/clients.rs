@@ -1,5 +1,6 @@
 //! Transport-independent host for one document. Only the trusted embedding owns
 //! Host. Give scripts and authenticated adapters a scoped Client, never a Session.
+use super::view::ViewState;
 use super::{
     Command, ContextId, Direction, Edit, Entry, Field, NodeId, Rejection, Session, Snapshot, Target, Tool,
     TransactionId, Update, MAX_BATCH,
@@ -41,7 +42,7 @@ pub struct Grants {
     pub destinations: Vec<Destination>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Envelope {
     pub version: u16,
     pub session: SessionId,
@@ -57,6 +58,7 @@ pub struct Receipt {
     pub revision: u64,
     pub sequence: u64,
     pub node: NodeId,
+    pub view_revision: u64,
     pub transaction: Option<TransactionId>,
     pub operation: Option<OperationId>,
 }
@@ -66,6 +68,7 @@ pub struct View {
     pub session: SessionId,
     pub sequence: u64,
     pub snapshot: Snapshot,
+    pub view_state: ViewState,
     /// Other clients' draft contents are private, but the writer blocks edits.
     pub busy: bool,
 }
@@ -257,6 +260,7 @@ impl Host {
                 s.draft,
                 s.targets.get(&context).copied().unwrap_or_default(),
                 s.operations.sequence,
+                s.view_sequence,
             )
         };
         let before = stamp(&self.session);
@@ -284,7 +288,13 @@ impl Client<'_> {
     pub fn query(&self) -> View {
         let mut snapshot = self.host.session.snapshot(self.context);
         snapshot.draft = snapshot.draft.filter(|d| d.owner == self.context);
-        View { session: self.host.id, sequence: self.host.sequence, snapshot, busy: snapshot.busy }
+        View {
+            view_state: self.host.session.view(self.context),
+            session: self.host.id,
+            sequence: self.host.sequence,
+            snapshot,
+            busy: snapshot.busy,
+        }
     }
 
     /// Retained entries in chronological order, including the redo branch.

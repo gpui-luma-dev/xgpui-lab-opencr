@@ -38,7 +38,7 @@ impl Viewport {
         if self.cropping.is_some() {
             self.finish_crop(cx);
         } else if self.image.is_some() {
-            self.show_original = false;
+            self.update_view(|v| v.show_original = false);
             self.cropping = Some(self.adjust.geometry);
             self.crop_changed_mode(cx);
         }
@@ -128,7 +128,8 @@ impl Viewport {
         let center = self.bounds.center();
         let to_screen = |x: f32, y: f32| {
             let offset = |at: f32, axis: usize| {
-                px((at * image[axis] as f32 - self.camera.center[axis]) * self.camera.zoom / self.scale)
+                px((at * image[axis] as f32 - self.view_state().camera.center[axis]) * self.view_state().camera.zoom
+                    / self.scale)
             };
             point(center.x + offset(x, 0), center.y + offset(y, 1))
         };
@@ -177,7 +178,7 @@ impl Viewport {
 
     fn drag_crop(&mut self, drag: CropDrag, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(image) = self.image else { return };
-        let fraction = |by: Pixels, side: u32| by.as_f32() * self.scale / self.camera.zoom / side as f32;
+        let fraction = |by: Pixels, side: u32| by.as_f32() * self.scale / self.view_state().camera.zoom / side as f32;
         let delta = [fraction(position.x - drag.from.x, image[0]), fraction(position.y - drag.from.y, image[1])];
         let source = self.source;
         self.edit_geometry(

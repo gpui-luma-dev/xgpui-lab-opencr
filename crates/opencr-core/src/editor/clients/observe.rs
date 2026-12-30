@@ -7,6 +7,7 @@ const CAPACITY: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
+    View,
     Document,
     Operation(OperationId),
 }
@@ -40,6 +41,7 @@ pub struct Observation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
+    pub view_revision: Option<u64>,
     pub sequence: u64,
     pub revision: u64,
     pub command: Option<CommandId>,
@@ -49,6 +51,7 @@ pub struct Event {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stamp {
+    View(u64),
     Document { revision: u64, modified: bool, target: Target, busy: bool, draft: Option<(TransactionId, u64, bool)> },
     Operation(OperationId, Status, u8),
 }
@@ -56,6 +59,7 @@ enum Stamp {
 impl Stamp {
     fn read(session: &Session, owner: ContextId, filter: Filter) -> Result<Self, Error> {
         match filter {
+            Filter::View => Ok(Self::View(session.view(owner).revision)),
             Filter::Document => {
                 let state = session.snapshot(owner);
                 Ok(Self::Document {
@@ -90,6 +94,7 @@ impl Stream {
             return true;
         }
         let mut event = Event {
+            view_revision: None,
             sequence,
             revision: session.revision,
             transaction: None,
@@ -97,6 +102,10 @@ impl Stream {
             command: command.filter(|(owner, _)| *owner == self.owner).map(|(_, id)| id),
         };
         let replace = match next {
+            Stamp::View(revision) => {
+                event.view_revision = Some(revision);
+                !self.queue.is_empty()
+            }
             Stamp::Document { draft, .. } => {
                 event.transaction = draft.map(|(id, ..)| id);
                 draft.is_some() && self.queue.back().is_some_and(|e| e.transaction == event.transaction)
@@ -198,7 +207,7 @@ impl Client<'_> {
     /// The snapshot and the subscription share one serialized boundary.
     pub fn observe(&mut self, filter: Filter) -> Result<Observation, Error> {
         let operation = match filter {
-            Filter::Document => None,
+            Filter::Document | Filter::View => None,
             Filter::Operation(id) => Some(self.operation(id)?),
         };
         let view = self.query();

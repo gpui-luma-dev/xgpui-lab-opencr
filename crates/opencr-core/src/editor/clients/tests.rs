@@ -434,3 +434,86 @@ fn saturated_worker_queue_rejects_without_creating_an_operation() {
     jobs.try_recv().unwrap();
     assert!(client.run(Action::ComputeEdit).is_ok());
 }
+
+#[test]
+fn private_view_changes_are_retry_safe_and_survive_document_history_and_reconnect() {
+    use crate::editor::view::Comparison;
+    let mut host = Host::default();
+    let writer = host.connect(A, full());
+    let reader = host.connect(B, Grants::default());
+    let other = host.client(writer).unwrap().observe(Filter::View).unwrap();
+    let mut client = host.client(reader).unwrap();
+    let watch = client.observe(Filter::View).unwrap();
+    let mut view = watch.view.view_state;
+    view.extent = [800, 600];
+    view.fit([1600, 1200]);
+    view.zoom_at([100., 50.], 2., 0.1);
+    view.pan([20., -10.]);
+    view.zone_mask.toggle(4);
+    view.clipping_warnings = true;
+    view.comparison = Some(Comparison::Vertical(0.7));
+    assert_eq!(view.camera.center, [880., 660.]);
+    assert_eq!(view.camera.zoom, 1.);
+    assert!(!view.fitted);
+    let request = watch.view.command(CommandId(1), Action::SetView(view));
+    assert!(client.describe().contains(&request.action.descriptor()));
+    // A concurrent edit advances the document without invalidating the camera request.
+    let mut author = host.client(writer).unwrap();
+    author.run(set(35)).unwrap();
+    let draft = author.run(begin()).unwrap().transaction.unwrap();
+    let mut client = host.client(reader).unwrap();
+    let document = client.observe(Filter::Document).unwrap();
+    assert!(document.view.busy);
+    assert_eq!(client.can_execute(&request), Ok(()));
+    let receipt = client.execute(request.clone()).unwrap();
+    assert_eq!((receipt.revision, receipt.view_revision), (1, 1));
+    assert_eq!(client.execute(request.clone()), Ok(receipt));
+    assert_eq!(client.run(Action::SetView(view)), Err(Error::Rejected(Rejection::StaleView)));
+    view.revision = 1;
+    assert_eq!(client.query().view_state, view);
+    assert_eq!(client.run(Action::SetView(view)).unwrap().sequence, receipt.sequence);
+    assert_eq!(client.poll(document.subscription), Ok(None));
+    let event = client.poll(watch.subscription).unwrap().unwrap();
+    assert_eq!(event.view_revision, Some(1));
+    assert_eq!(event.command, Some(request.id));
+    assert_eq!(client.poll(watch.subscription), Ok(None));
+    assert_eq!(client.run(set(10)), Err(Error::Denied));
+    let mut author = host.client(writer).unwrap();
+    assert_eq!(author.poll(other.subscription), Ok(None));
+    assert_eq!(author.query().view_state, ViewState::default());
+    author.run(Action::Cancel(draft)).unwrap();
+    author.run(Action::History(Direction::Undo)).unwrap();
+    assert_eq!(author.history().len(), 1);
+    assert!(!author.query().snapshot.modified);
+    let renewed = host.connect(B, Grants::default());
+    let mut client = host.client(renewed).unwrap();
+    assert_eq!(client.execute(request), Ok(receipt));
+    assert_eq!(client.query().view_state, view);
+    assert!(client.query().snapshot.redo.is_some());
+}
+
+#[test]
+fn malformed_views_are_atomic_and_rapid_camera_updates_coalesce() {
+    let mut host = Host::default();
+    let key = host.connect(A, Grants::default());
+    let mut client = host.client(key).unwrap();
+    let watch = client.observe(Filter::View).unwrap();
+    for zoom in [0., -1., f32::NAN, f32::INFINITY] {
+        let mut view = watch.view.view_state;
+        view.camera.zoom = zoom;
+        view.show_original = true;
+        let request = watch.view.command(CommandId(1), Action::SetView(view));
+        assert_eq!(client.can_execute(&request), Err(Error::Rejected(Rejection::OutOfRange)));
+        assert_eq!(client.execute(request), Err(Error::Rejected(Rejection::OutOfRange)));
+    }
+    assert_eq!(client.query(), watch.view);
+    for _ in 0..40 {
+        let mut view = client.query().view_state;
+        view.pan([1., 0.]);
+        client.run(Action::SetView(view)).unwrap();
+    }
+    assert_eq!(client.poll(watch.subscription).unwrap().unwrap().view_revision, Some(40));
+    assert_eq!(client.poll(watch.subscription), Ok(None));
+    assert_eq!(client.query().snapshot, watch.view.snapshot);
+    assert!(client.history().is_empty());
+}

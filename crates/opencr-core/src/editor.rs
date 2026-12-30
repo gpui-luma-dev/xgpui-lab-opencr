@@ -6,6 +6,7 @@ use crate::engine::{
 };
 use std::collections::{BTreeMap, VecDeque};
 
+pub mod view;
 pub mod operations;
 pub mod clients;
 
@@ -68,6 +69,7 @@ pub enum Rejection {
     MissingGradient,
     OutOfRange,
     StaleRevision,
+    StaleView,
     TargetChanged,
     EditInProgress,
     WrongInteraction,
@@ -225,6 +227,8 @@ pub struct Session {
     operations: operations::Operations,
     revision: u64,
     document: Document,
+    view_sequence: u64,
+    views: BTreeMap<ContextId, view::ViewState>,
     targets: BTreeMap<ContextId, Target>,
     draft: Option<Draft>,
     next_transaction: u64,

@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
+    OwnView,
     Edit,
     Destination,
     EditAndDestination,
@@ -26,8 +27,9 @@ pub struct Descriptor {
     pub worker: Option<Worker>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    SetView(ViewState),
     Select(Target),
     Batch { target: Target, edits: Vec<Edit> },
     History(Direction),
@@ -56,6 +58,14 @@ const fn descriptor(
     Descriptor { name, arguments, permission, history, result, asynchronous: worker.is_some(), worker }
 }
 
+const SET_VIEW: Descriptor = descriptor(
+    "view.set",
+    "view state with base view revision",
+    Permission::OwnView,
+    HistoryPolicy::None,
+    "receipt",
+    None,
+);
 const SELECT: Descriptor = descriptor("target.select", "target", Write, HistoryPolicy::None, "receipt", None);
 const BATCH: Descriptor = descriptor(
     "basic.batch",
@@ -89,6 +99,7 @@ const STOP: Descriptor = descriptor("operation.cancel", "operation", Owner, Hist
 impl Action {
     pub fn descriptor(&self) -> Descriptor {
         match self {
+            Self::SetView(_) => SET_VIEW,
             Self::Select(_) => SELECT,
             Self::Batch { .. } => BATCH,
             Self::History(Direction::Undo) => UNDO,
@@ -121,7 +132,7 @@ impl Grants {
             Write => self.edit,
             File => !self.destinations.is_empty(),
             EditAndDestination => self.edit && !self.destinations.is_empty(),
-            Owner => true,
+            Permission::OwnView | Owner => true,
         }
     }
 }
@@ -137,11 +148,13 @@ enum RequestStatus {
 
 impl Client<'_> {
     pub fn describe(&self) -> Vec<Descriptor> {
-        [SELECT, BATCH, UNDO, REDO, BEGIN, UPDATE, RENEW, COMMIT, CANCEL, COMPUTE, SAVE, EXPORT, STOP]
-            .into_iter()
-            .filter(|d| self.account().grants.allows(d.permission))
-            .filter(|d| d.worker.is_none_or(|kind| self.host.worker(kind).is_ok()))
-            .collect()
+        [
+            SET_VIEW, SELECT, BATCH, UNDO, REDO, BEGIN, UPDATE, RENEW, COMMIT, CANCEL, COMPUTE, SAVE, EXPORT, STOP,
+        ]
+        .into_iter()
+        .filter(|d| self.account().grants.allows(d.permission))
+        .filter(|d| d.worker.is_none_or(|kind| self.host.worker(kind).is_ok()))
+        .collect()
     }
 
     /// Local scripts get a fresh ID and the revision from this transition.
@@ -167,6 +180,10 @@ impl Client<'_> {
         }
         if matches!(&request.action, Action::Batch { edits, .. } if edits.len() > MAX_BATCH) {
             return Err(Rejection::BatchTooLarge.into());
+        }
+        // Never cache a malformed floating point payload (NaN is not reflexive).
+        if let Action::SetView(view) = request.action {
+            view.validate()?;
         }
         let cached = account.replies.iter().find(|reply| reply.request.id == request.id);
         let destination = match (&request.action, cached) {
@@ -194,6 +211,9 @@ impl Client<'_> {
 
     fn validate(&self, request: &Envelope) -> Result<(), Error> {
         let session = &self.host.session;
+        if let Action::SetView(view) = request.action {
+            return Ok(session.can_set_view(self.context, view)?);
+        }
         let state = session.snapshot(self.context);
         if request.revision != state.revision {
             return Err(Rejection::StaleRevision.into());
@@ -271,6 +291,7 @@ impl Client<'_> {
         let mut operation = None;
         self.host.change(Some((owner, request.id)), |s| -> Result<(), Error> {
             match &request.action {
+                Action::SetView(view) => s.set_view(owner, *view)?,
                 Action::Select(target) => s.select(owner, *target)?,
                 Action::Batch { target, edits } => {
                     s.apply_batch(owner, commands(request.revision, *target, edits))
@@ -311,6 +332,7 @@ impl Client<'_> {
             revision: state.snapshot.revision,
             sequence: state.sequence,
             node: state.snapshot.node,
+            view_revision: state.view_state.revision,
             transaction,
             operation,
         })
