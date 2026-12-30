@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Task};
 
-use super::{State, Viewport, editing::DESKTOP};
+use super::{EditOrigin, State, Viewport, editing::DESKTOP};
 use crate::editor::{Edit, LevelEdit};
 use crate::editor::operations::{Completion, Failure, OperationId, Outcome, Work};
 use crate::engine::{
@@ -82,15 +82,17 @@ impl Viewport {
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
         if self.has_image() && self.levels() != levels {
-            if self.editor.transition(|s| s.replace_levels(super::editing::DESKTOP, levels)).is_err() {
+            if self.desktop_transition(cx, |s| s.replace_levels(super::editing::DESKTOP, levels)).is_err() {
                 return;
             }
-            self.levels_changed(cx);
+            self.levels_changed(EditOrigin::Desktop, cx);
         }
     }
 
-    pub(super) fn levels_changed(&mut self, cx: &mut Context<Self>) {
-        self.pause_gradient_overlay(cx);
+    pub(super) fn levels_changed(&mut self, origin: EditOrigin, cx: &mut Context<Self>) {
+        if origin == EditOrigin::Desktop {
+            self.pause_gradient_overlay(cx);
+        }
         self.remap_histogram();
         self.render_frame(cx);
         cx.notify();

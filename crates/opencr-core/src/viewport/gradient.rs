@@ -31,7 +31,7 @@ impl Viewport {
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
         let target = if active { Target::Gradient } else { Target::Photo };
         if self.editor_snapshot().target != target || (!active && self.view_state().gradient_overlay) {
-            if self.editor.transition(|s| s.select(DESKTOP, target)).is_err() {
+            if self.desktop_transition(cx, |s| s.select(DESKTOP, target)).is_err() {
                 return;
             }
             self.drag = None;

@@ -37,6 +37,7 @@ mod crop;
 
 pub use crate::editor::view::Camera;
 use crate::editor::view::ViewState;
+use editing::EditOrigin;
 use crop::{CROP_FIT, CropDrag, paint_crop};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,7 +201,7 @@ impl Viewport {
     /// Any preview ends: what is taken is what is drawn.
     pub fn set_adjustments(&mut self, adjust: Adjustments, cx: &mut Context<Self>) {
         if adjust.gradient_mask != self.adjust.gradient_mask {
-            if self.editor.transition(|s| s.replace_mask(editing::DESKTOP, adjust.gradient_mask)).is_err() {
+            if self.desktop_transition(cx, |s| s.replace_mask(editing::DESKTOP, adjust.gradient_mask)).is_err() {
                 return;
             }
             if adjust.gradient_mask.is_none() {
@@ -208,13 +209,13 @@ impl Viewport {
                 self.update_view(|v| v.gradient_overlay = false);
             }
         }
-        self.project_adjustments(adjust, cx);
+        self.project_adjustments(adjust, EditOrigin::Desktop, cx);
     }
 
-    fn project_adjustments(&mut self, adjust: Adjustments, cx: &mut Context<Self>) {
+    fn project_adjustments(&mut self, adjust: Adjustments, origin: EditOrigin, cx: &mut Context<Self>) {
         let asked = adjust;
         let adjust = asked.with_real_white();
-        let previewed = self.preview.take().is_some();
+        let previewed = origin == EditOrigin::Desktop && self.preview.take().is_some();
         if adjust == self.adjust && !previewed {
             // The editor still shows the white it asked for: have it follow the viewport back.
             if adjust != asked {
@@ -222,17 +223,18 @@ impl Viewport {
             }
             return;
         }
-        // Shape edits keep the overlay. Exposure and other image edits need a clear preview.
-        if adjust.gradient_mask.map(|m| (m.exposure, m.basic))
-            != self.adjust.gradient_mask.map(|m| (m.exposure, m.basic))
-            || adjust != (Adjustments { gradient_mask: adjust.gradient_mask, ..self.adjust })
-        {
-            self.pause_gradient_overlay(cx);
+        // Only local input can change desktop presentation. Shape edits keep the overlay.
+        if origin == EditOrigin::Desktop {
+            if adjust.gradient_mask.map(|m| (m.exposure, m.basic))
+                != self.adjust.gradient_mask.map(|m| (m.exposure, m.basic))
+                || adjust != (Adjustments { gradient_mask: adjust.gradient_mask, ..self.adjust })
+            {
+                self.pause_gradient_overlay(cx);
+            }
+            self.update_view(|v| v.show_original = false);
         }
         let orientation = self.adjust.geometry.orientation;
         self.adjust = adjust;
-        // An edit is judged on the edited image.
-        self.update_view(|v| v.show_original = false);
         self.layout(orientation != adjust.geometry.orientation);
         self.apply_denoise();
         self.render_frame(cx);

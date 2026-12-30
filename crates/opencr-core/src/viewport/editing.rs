@@ -4,6 +4,12 @@ use crate::editor::{ContextId, Direction, Document, Draft, Edit, Snapshot, Tool,
 use crate::engine::levels::BasicAdjustments;
 use crate::editor::operations::{Operation, OperationId, Outcome, Status};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditOrigin {
+    Desktop,
+    External,
+}
+
 pub(super) const DESKTOP: ContextId = ContextId(0);
 
 /// Only pointer capture lives here. The session keeps the suspended draft.
@@ -20,7 +26,7 @@ impl Viewport {
         let Some(draft) = self.editor_snapshot().draft.filter(|d| d.owner == DESKTOP && !d.suspended) else {
             return false;
         };
-        if self.editor.transition(|s| s.suspend(DESKTOP, draft.id, true)).is_err() {
+        if self.desktop_transition(cx, |s| s.suspend(DESKTOP, draft.id, true)).is_err() {
             return false;
         }
         self.temporary_pan = Some(TemporaryPan { transaction: draft.id, last: at });
@@ -43,12 +49,36 @@ impl Viewport {
         };
         // Never resume or cancel a replacement interaction on a delayed key release.
         if self.editor_snapshot().draft.is_some_and(|d| d.owner == DESKTOP && d.id == pan.transaction)
-            && self.editor.transition(|s| s.suspend(DESKTOP, pan.transaction, false)).is_err()
+            && self.desktop_transition(cx, |s| s.suspend(DESKTOP, pan.transaction, false)).is_err()
         {
             self.cancel_edit(cx);
         }
         cx.notify();
         true
+    }
+
+    fn advance_editor_clock(&mut self, cx: &Context<Self>) -> std::time::Duration {
+        let now = cx.background_executor().now();
+        let elapsed = now.duration_since(*self.editor_origin.get_or_insert(now));
+        self.editor.advance_to(elapsed);
+        elapsed
+    }
+
+    /// The timer can be queued behind this input. Resolve deadlines first so
+    /// an expired lease cannot block the edit or a late commit satisfy a wait.
+    pub(super) fn desktop_transition<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut crate::editor::Session) -> T,
+    ) -> T {
+        if self.editor.next_deadline().is_some() {
+            let busy = self.editor_snapshot().busy;
+            self.advance_editor_clock(cx);
+            if busy && !self.editor_snapshot().busy {
+                cx.notify();
+            }
+        }
+        self.editor.transition(apply)
     }
 
     /// Trusted embedding boundary for the current photo. Give the caller of a
@@ -63,9 +93,7 @@ impl Viewport {
         }
         let before = self.editor_snapshot();
         let old_view = self.view_state();
-        let now = cx.background_executor().now();
-        let elapsed = now.duration_since(*self.editor_origin.get_or_insert(now));
-        self.editor.advance_to(elapsed);
+        let elapsed = self.advance_editor_clock(cx);
         let result = f(&mut self.editor);
         let after = self.editor_snapshot();
         // A trusted owner disconnect can retire the desktop draft without
@@ -75,7 +103,7 @@ impl Viewport {
         {
             self.discard_draft_preview(d, cx);
         } else if before.committed != after.committed {
-            self.project_edit(before.committed, cx);
+            self.project_edit(before.committed, EditOrigin::External, cx);
         } else if before != after {
             cx.notify();
         }
@@ -158,17 +186,19 @@ impl Viewport {
         self.displayed_document().basic(self.editor_snapshot().target)
     }
 
-    fn project_edit(&mut self, before: Document, cx: &mut Context<Self>) {
+    fn project_edit(&mut self, before: Document, origin: EditOrigin, cx: &mut Context<Self>) {
         let after = self.displayed_document();
         if before.mask != after.mask {
             if after.mask.is_none() {
                 self.gradient = Default::default();
-                self.update_view(|v| v.gradient_overlay = false);
+                if origin == EditOrigin::Desktop {
+                    self.update_view(|v| v.gradient_overlay = false);
+                }
             }
-            self.project_adjustments(Adjustments { gradient_mask: after.mask, ..self.adjust }, cx);
+            self.project_adjustments(Adjustments { gradient_mask: after.mask, ..self.adjust }, origin, cx);
         }
         if before.levels != after.levels {
-            self.levels_changed(cx);
+            self.levels_changed(origin, cx);
         }
         cx.notify();
     }
@@ -179,20 +209,21 @@ impl Viewport {
 
     pub fn apply_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let state = self.editor_snapshot();
-        if self.has_image() && self.editor.transition(|s| s.apply(DESKTOP, state.command(edit))).is_ok() {
-            self.project_edit(state.committed, cx);
+        if self.has_image() && self.desktop_transition(cx, |s| s.apply(DESKTOP, state.command(edit))).is_ok() {
+            self.project_edit(state.committed, EditOrigin::Desktop, cx);
         }
     }
 
     pub fn history(&mut self, direction: Direction, cx: &mut Context<Self>) {
         let state = self.editor_snapshot();
-        if self.editor.transition(|s| s.traverse(DESKTOP, direction, state.revision)).is_ok() {
-            self.project_edit(state.committed, cx);
+        if self.desktop_transition(cx, |s| s.traverse(DESKTOP, direction, state.revision)).is_ok() {
+            self.project_edit(state.committed, EditOrigin::Desktop, cx);
         }
     }
 
     pub fn begin_edit(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if self.has_image() && self.editor.transition(|s| s.begin(DESKTOP, s.snapshot(DESKTOP).revision, tool)).is_ok()
+        if self.has_image()
+            && self.desktop_transition(cx, |s| s.begin(DESKTOP, s.snapshot(DESKTOP).revision, tool)).is_ok()
         {
             cx.notify();
         }
@@ -201,16 +232,16 @@ impl Viewport {
     pub fn update_edit(&mut self, tool: Tool, value: Update, cx: &mut Context<Self>) {
         if let Some(d) = self.editor_snapshot().draft
             && d.tool == tool
-            && self.editor.transition(|s| s.update(DESKTOP, d.id, value)).is_ok()
+            && self.desktop_transition(cx, |s| s.update(DESKTOP, d.id, value)).is_ok()
         {
-            self.project_edit(d.document, cx);
+            self.project_edit(d.document, EditOrigin::Desktop, cx);
         }
     }
 
     pub fn finish_edit(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if let Some(d) = self.editor_snapshot().draft
             && d.tool == tool
-            && self.editor.transition(|s| s.commit(DESKTOP, d.id)).is_ok()
+            && self.desktop_transition(cx, |s| s.commit(DESKTOP, d.id)).is_ok()
         {
             self.end_gradient_drag();
             self.jpeg_preview.end_draft(d.id, Some(d.updates), cx);
@@ -224,7 +255,7 @@ impl Viewport {
         let Some(d) = self.editor_snapshot().draft else {
             return false;
         };
-        if self.editor.transition(|s| s.cancel(DESKTOP, d.id)).is_err() {
+        if self.desktop_transition(cx, |s| s.cancel(DESKTOP, d.id)).is_err() {
             return false;
         }
         self.discard_draft_preview(d, cx);
@@ -236,7 +267,10 @@ impl Viewport {
         self.end_gradient_drag();
         self.jpeg_preview.end_draft(d.id, None, cx);
         self.histogram.end_draft(d.id, None);
-        self.project_edit(d.document, cx);
+        self.project_edit(d.document, EditOrigin::Desktop, cx);
         self.renew_outputs(cx);
     }
 }
+
+#[cfg(test)]
+mod tests;
