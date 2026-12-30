@@ -126,7 +126,7 @@ impl Masks {
         let Some(mask) = v.adjustments().gradient_mask else {
             return body.child(self.linear.clone()).child(self.radial.clone());
         };
-        let editing = v.targets_gradient();
+        let editing = v.gradient_active();
         let title = match mask.shape {
             Shape::Linear { .. } => "Linear gradient",
             Shape::Radial(_) => "Radial gradient",

@@ -1,4 +1,5 @@
 use super::*;
+use opencr_core::editor::InputRoute;
 
 fn space(cx: &mut VisualTestContext, down: bool) {
     let keystroke = gpui::Keystroke::parse("space").unwrap();
@@ -26,6 +27,8 @@ fn temporary_pan_resumes_the_same_gradient_and_commits_one_change() {
     assert_ne!(draft.document, before.committed);
     space(&mut cx, true);
     assert!(state(&mut cx).draft.unwrap().suspended);
+    assert_eq!(state(&mut cx).active_tool, Some(Tool::Gradient));
+    assert_eq!(state(&mut cx).input_route, InputRoute::TemporaryPan);
     let delta = gpui::point(px(34.), px(-20.));
     cx.simulate_mouse_move(b + delta, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
@@ -35,6 +38,7 @@ fn temporary_pan_resumes_the_same_gradient_and_commits_one_change() {
     assert!((moved.y - b.y - delta.y).abs() < px(0.01));
     space(&mut cx, false);
     assert_eq!(state(&mut cx).draft, Some(draft));
+    assert_eq!(state(&mut cx).input_route, InputRoute::Tool(Tool::Gradient));
     let end = b + delta + gpui::point(px(30.), px(0.));
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
@@ -186,5 +190,31 @@ fn desktop_pan_cannot_suspend_or_finish_another_clients_draft() {
         assert_eq!(draft.id, id);
         assert!(!draft.suspended);
         v.with_editor(cx, |host| host.client(remote).unwrap().run(Action::Cancel(id)).unwrap()).unwrap();
+    });
+}
+
+#[test]
+fn selecting_the_mask_alone_does_not_activate_gradient_handles() {
+    use opencr_core::editor::{ContextId, Target};
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    click(&mut cx, "mask-done");
+    let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    viewport.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| host.transition(|s| s.select(ContextId(0), Target::Gradient)))
+            .unwrap()
+            .unwrap();
+        assert!(v.targets_gradient());
+        assert!(!v.editing_gradient());
+        v.with_editor(cx, |host| {
+            host.transition(|s| {
+                s.select(ContextId(0), Target::Photo).unwrap();
+                s.activate(ContextId(0), Some(Tool::Gradient)).unwrap();
+            })
+        })
+        .unwrap();
+        assert!(!v.targets_gradient());
+        assert!(v.editing_gradient());
     });
 }

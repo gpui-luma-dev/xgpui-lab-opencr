@@ -148,6 +148,7 @@ fn headless(driver: Driver) -> Trace {
 
     submit(&mut host, Action::Mask(MaskEdit::Create(GradientMask::default().shape)));
     submit(&mut host, Action::Select(Target::Gradient));
+    submit(&mut host, Action::Activate(Some(Tool::Gradient)));
     record(&mut host, &mut trace);
     let id = submit(&mut host, Action::BeginMask).transaction.unwrap();
     submit(&mut host, Action::UpdateMask(id, MaskEdit::Inverted(true)));
@@ -177,6 +178,7 @@ fn desktop_script_and_remote_agree_on_edits_history_and_operation_outcomes() {
     let states = &expected.states;
     assert_eq!(states.len(), 9);
     assert_eq!(states[4].0.target, Target::Gradient);
+    assert_eq!(states[4].0.active_tool, Some(Tool::Gradient));
     assert!(states[5].0.committed.mask.unwrap().inverted);
     assert_eq!(states[6].0.committed.levels.point(Handle::Black)[0], 1. / 255.);
     assert_eq!(states[7].0.committed, states[5].0.committed);

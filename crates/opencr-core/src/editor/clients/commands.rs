@@ -33,6 +33,10 @@ pub enum Action {
     RequestResult(ResultVersion),
     SetView(ViewState),
     Select(Target),
+    Activate(Option<Tool>),
+    BeginActive { tool: Tool, target: Target },
+    Suspend(TransactionId),
+    Resume(TransactionId),
     Batch { target: Target, edits: Vec<Edit> },
     Levels(LevelEdit),
     Mask(MaskEdit),
@@ -74,6 +78,11 @@ const SET_VIEW: Descriptor = descriptor(
     "receipt",
     None,
 );
+const ACTIVATE: Descriptor = descriptor("tool.activate", "tool or none", Write, HistoryPolicy::None, "receipt", None);
+const BEGIN_ACTIVE: Descriptor =
+    descriptor("tool.begin", "active tool, resolved target", Write, HistoryPolicy::None, "transaction", None);
+const SUSPEND: Descriptor = descriptor("draft.suspend", "transaction", Write, HistoryPolicy::None, "receipt", None);
+const RESUME: Descriptor = descriptor("draft.resume", "transaction", Write, HistoryPolicy::None, "receipt", None);
 const SELECT: Descriptor = descriptor("target.select", "target", Write, HistoryPolicy::None, "receipt", None);
 const BATCH: Descriptor = descriptor(
     "basic.batch",
@@ -151,6 +160,10 @@ impl Action {
             },
             Self::SetView(_) => SET_VIEW,
             Self::Select(_) => SELECT,
+            Self::Activate(_) => ACTIVATE,
+            Self::BeginActive { .. } => BEGIN_ACTIVE,
+            Self::Suspend(_) => SUSPEND,
+            Self::Resume(_) => RESUME,
             Self::Batch { .. } => BATCH,
             Self::Levels(_) => LEVELS,
             Self::Mask(_) => MASK,
@@ -227,6 +240,10 @@ impl Client<'_> {
         [
             SET_VIEW,
             SELECT,
+            ACTIVATE,
+            BEGIN_ACTIVE,
+            SUSPEND,
+            RESUME,
             BATCH,
             LEVELS,
             MASK,
@@ -270,6 +287,9 @@ impl Client<'_> {
         }
         if request.session != self.host.id {
             return Err(Error::WrongSession);
+        }
+        if request.context != self.context {
+            return Err(Error::RetryExpired);
         }
         let account = self.account();
         if !account.grants.allows(request.action.descriptor().permission) {
@@ -316,6 +336,12 @@ impl Client<'_> {
             return Err(Rejection::StaleRevision.into());
         }
         match &request.action {
+            Action::Activate(tool) => session.can_activate(self.context, *tool)?,
+            Action::BeginActive { tool, target } => {
+                session.can_begin_active(self.context, request.revision, *tool, *target)?
+            }
+            Action::Suspend(id) => session.can_suspend(self.context, *id, true)?,
+            Action::Resume(id) => session.can_suspend(self.context, *id, false)?,
             Action::Select(target) => session.can_select(self.context, *target)?,
             Action::History(direction) => {
                 state.history(*direction, request.revision)?;
@@ -364,7 +390,7 @@ impl Client<'_> {
                 let kind = action.descriptor().worker.expect("operation command");
                 let worker = self.host.worker(kind)?;
                 if let Action::RequestResult(version) = action {
-                    version.check(self.connection)?;
+                    version.check(self.connection.session, self.context)?;
                     if !version.is_current(session, self.context) {
                         return Err(Error::Superseded);
                     }
@@ -417,6 +443,12 @@ impl Client<'_> {
         self.host.change(Some((owner, request.id)), |s| -> Result<(), Error> {
             match &request.action {
                 Action::SetView(view) => s.set_view(owner, *view)?,
+                Action::Activate(tool) => s.activate(owner, *tool)?,
+                Action::BeginActive { tool, target } => {
+                    transaction = Some(s.begin_active(owner, request.revision, *tool, *target)?)
+                }
+                Action::Suspend(id) => s.suspend(owner, *id, true)?,
+                Action::Resume(id) => s.suspend(owner, *id, false)?,
                 Action::Select(target) => s.select(owner, *target)?,
                 Action::Batch { target, edits } => {
                     s.apply_batch(owner, commands(request.revision, *target, edits))

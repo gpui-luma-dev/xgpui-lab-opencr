@@ -2,12 +2,12 @@ use super::*;
 pub use operations::{Output, ResultData};
 use operations::Status;
 
-/// Capture this from the same observation as the document. The client identity
+/// Capture this from the same observation as the document. The retained context
 /// scopes the view and private draft, even when two revisions happen to agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResultVersion {
     pub session: SessionId,
-    client: ClientId,
+    context: ContextId,
     pub output: Output,
     pub revision: u64,
     pub view_revision: u64,
@@ -34,11 +34,11 @@ impl Availability {
 }
 
 impl ResultVersion {
-    pub(super) fn check(self, connection: Connection) -> Result<(), Error> {
-        if self.session != connection.session {
+    pub(super) fn check(self, session: SessionId, context: ContextId) -> Result<(), Error> {
+        if self.session != session {
             return Err(Error::WrongSession);
         }
-        if self.client != connection.client {
+        if self.context != context {
             return Err(Error::Denied);
         }
         Ok(())
@@ -67,7 +67,7 @@ impl View {
     pub fn version(&self, output: Output) -> ResultVersion {
         ResultVersion {
             session: self.session,
-            client: self.client,
+            context: self.context,
             output,
             revision: self.snapshot.revision,
             view_revision: self.view_state.revision,
@@ -87,7 +87,7 @@ impl Client<'_> {
     }
 
     pub(super) fn check_key(&self, key: ResultKey) -> Result<(), Error> {
-        key.version.check(self.connection)?;
+        key.version.check(self.connection.session, self.context)?;
         let op = self.operation(key.operation)?;
         if !op.exact || op.work != key.version.output.work() || key.version.key(&op) != key {
             return Err(Error::Denied);

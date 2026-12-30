@@ -96,6 +96,10 @@ impl Viewport {
         let elapsed = self.advance_editor_clock(cx);
         let result = f(&mut self.editor);
         let after = self.editor_snapshot();
+        if before.active_tool != after.active_tool {
+            self.drag = None;
+            self.gradient = Default::default();
+        }
         // A trusted owner disconnect can retire the desktop draft without
         // changing committed values. Remove its projected pixels and capture.
         if let Some(d) = before.draft.filter(|d| d.owner == DESKTOP)

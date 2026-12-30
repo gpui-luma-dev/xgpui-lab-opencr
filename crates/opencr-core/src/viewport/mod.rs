@@ -715,7 +715,7 @@ impl Viewport {
             self.press_crop(event.position);
             return;
         }
-        if self.editing_gradient() {
+        if self.routes_gradient() {
             self.press_gradient(event.position, cx);
             return;
         }
@@ -737,7 +737,7 @@ impl Viewport {
             self.move_crop(event, cx);
             return;
         }
-        if self.editing_gradient() {
+        if self.routes_gradient() {
             self.move_gradient(event, cx);
             return;
         }
@@ -788,7 +788,7 @@ impl Render for Viewport {
             .size_full()
             .relative()
             .when(!self.view_state().clear_surround, |viewport| viewport.bg(chrome.content_background))
-            .when(self.picking || self.editing_gradient(), |viewport| viewport.cursor(CursorStyle::Crosshair))
+            .when(self.picking || self.routes_gradient(), |viewport| viewport.cursor(CursorStyle::Crosshair))
             .when(self.temporary_pan.is_some(), |viewport| viewport.cursor(CursorStyle::ClosedHand))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(event, cx)))
             .on_mouse_down(

@@ -71,6 +71,7 @@ enum Stamp {
         revision: u64,
         modified: bool,
         target: Target,
+        active_tool: Option<Tool>,
         busy: bool,
         draft: Option<(TransactionId, u64, bool)>,
     },
@@ -96,6 +97,7 @@ impl Stamp {
                     revision: state.revision,
                     modified: state.modified,
                     target: state.target,
+                    active_tool: state.active_tool,
                     busy: state.draft.is_some(),
                     draft: state.draft.filter(|d| d.owner == owner).map(|d| (d.id, d.updates, d.suspended)),
                 })

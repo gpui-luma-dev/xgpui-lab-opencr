@@ -1132,6 +1132,7 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     let client = ContextId(0);
     script.replace_mask(client, Some(Default::default())).unwrap();
     script.select(client, Target::Gradient).unwrap();
+    script.activate(client, Some(Tool::Gradient)).unwrap();
     let command = script.snapshot(client).command(Edit::Set(Field::Brightness, 50));
     let expected = script.apply(client, command).unwrap();
     let desktop = window.update(&mut cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();

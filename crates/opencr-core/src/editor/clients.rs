@@ -17,7 +17,9 @@ mod observe;
 pub use commands::{Action, Descriptor, Permission, HistoryPolicy};
 pub use observe::{Event, Filter, Observation, Subscription, WaitFor, WaitResult, Waiter};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+/// Retained in disconnect order. File owners enter this queue after their last write settles.
+pub const MAX_DISCONNECTED: usize = 64;
 /// IDs increase per authenticated client. Older IDs are rejected after eviction.
 pub const RETRY_WINDOW: usize = 64;
 pub const LEASE: Duration = Duration::from_secs(30);
@@ -46,6 +48,8 @@ pub struct Grants {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Envelope {
+    /// A replay guard, never a source of authority. Obtain from View::command.
+    pub context: ContextId,
     pub version: u16,
     pub session: SessionId,
     pub id: CommandId,
@@ -68,7 +72,7 @@ pub struct Receipt {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    client: ClientId,
+    pub context: ContextId,
     pub session: SessionId,
     pub sequence: u64,
     pub snapshot: Snapshot,
@@ -79,7 +83,14 @@ pub struct View {
 
 impl View {
     pub fn command(&self, id: CommandId, action: Action) -> Envelope {
-        Envelope { version: VERSION, session: self.session, id, revision: self.snapshot.revision, action }
+        Envelope {
+            context: self.context,
+            version: VERSION,
+            session: self.session,
+            id,
+            revision: self.snapshot.revision,
+            action,
+        }
     }
 }
 
@@ -151,6 +162,9 @@ pub struct Host {
     sequence: u64,
     generation: u64,
     accounts: BTreeMap<ClientId, Account>,
+    disconnected: VecDeque<ClientId>,
+    // At most MAX_BACKGROUND file owners can be awaiting completion.
+    writing: BTreeMap<ContextId, ClientId>,
     now: Duration,
     lease: Option<Lease>,
     observers: observe::Observers,
@@ -166,6 +180,8 @@ impl Default for Host {
             sequence: 0,
             generation: 0,
             accounts: BTreeMap::new(),
+            disconnected: VecDeque::new(),
+            writing: BTreeMap::new(),
             now: Duration::ZERO,
             lease: None,
             observers: Default::default(),
@@ -200,11 +216,15 @@ impl Host {
     /// from the command envelope. Context zero belongs to the desktop.
     pub fn connect(&mut self, client: ClientId, grants: Grants) -> Connection {
         if let Some(old) = self.accounts.get(&client).and_then(|a| a.connection) {
-            self.disconnect(old);
+            self.retire(old);
+        } else if let Some(account) = self.accounts.get(&client) {
+            self.disconnected.retain(|id| *id != client);
+            self.writing.remove(&account.context);
         }
         self.generation += 1;
         let connection = Connection { session: self.id, client, generation: self.generation };
-        let context = ContextId(self.accounts.len() as u64 + 1);
+        // Never recycle the owner of history, file operations or old envelopes.
+        let context = ContextId(self.generation);
         let account = self.accounts.entry(client).or_insert_with(|| Account {
             context,
             connection: None,
@@ -226,17 +246,36 @@ impl Host {
     }
 
     pub fn disconnect(&mut self, connection: Connection) {
-        let Some(account) = self.accounts.get_mut(&connection.client).filter(|a| a.connection == Some(connection))
-        else {
-            return;
-        };
+        if let Some(owner) = self.retire(connection) {
+            if self.session.operations.has_file(owner) {
+                self.writing.insert(owner, connection.client);
+            } else {
+                self.retain_disconnected(connection.client);
+            }
+        }
+    }
+
+    fn retain_disconnected(&mut self, client: ClientId) {
+        self.disconnected.push_back(client);
+        if self.disconnected.len() > MAX_DISCONNECTED {
+            let oldest = self.disconnected.pop_front().unwrap();
+            let account = self.accounts.remove(&oldest).unwrap();
+            debug_assert!(account.connection.is_none());
+            self.session.views.remove(&account.context);
+        }
+    }
+
+    fn retire(&mut self, connection: Connection) -> Option<ContextId> {
+        let account = self.accounts.get_mut(&connection.client).filter(|a| a.connection == Some(connection))?;
         account.connection = None;
+        account.grants = Grants::default();
         let owner = account.context;
         self.observers.disconnect(owner);
         if self.lease.as_ref().is_some_and(|l| l.owner == owner) {
             self.lease = None;
         }
         self.transition(|s| s.disconnect(owner));
+        Some(owner)
     }
 
     /// Supply monotonic time before processing input and when the next timer fires.
@@ -262,20 +301,30 @@ impl Host {
     }
 
     fn change<T>(&mut self, command: Option<(ContextId, CommandId)>, f: impl FnOnce(&mut Session) -> T) -> T {
-        let context = command.map_or(ContextId(0), |(ctx, _)| ctx);
         let stamp = |s: &Session| {
             (
                 s.lifecycle,
                 s.revision,
                 s.saved,
                 s.draft,
-                s.targets.get(&context).copied().unwrap_or_default(),
+                s.context_sequence,
                 s.operations.sequence,
                 s.view_sequence,
             )
         };
         let before = stamp(&self.session);
+        let operations = self.session.operations.sequence;
         let result = f(&mut self.session);
+        if !self.writing.is_empty() && operations != self.session.operations.sequence {
+            let released: Vec<_> = self
+                .writing
+                .extract_if(.., |owner, _| !self.session.operations.has_file(*owner))
+                .map(|(_, client)| client)
+                .collect();
+            for client in released {
+                self.retain_disconnected(client);
+            }
+        }
         if self.session.lifecycle != Lifecycle::Ready {
             self.lease = None;
         }
@@ -303,7 +352,7 @@ impl Client<'_> {
         let mut snapshot = self.host.session.snapshot(self.context);
         snapshot.draft = snapshot.draft.filter(|d| d.owner == self.context);
         View {
-            client: self.connection.client,
+            context: self.context,
             view_state: self.host.session.view(self.context),
             session: self.host.id,
             sequence: self.host.sequence,

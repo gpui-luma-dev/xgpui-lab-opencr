@@ -79,6 +79,7 @@ pub enum Rejection {
     StaleRevision,
     StaleView,
     TargetChanged,
+    ToolChanged,
     EditInProgress,
     WrongInteraction,
     Suspended,
@@ -146,6 +147,13 @@ pub enum Tool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputRoute {
+    Navigation,
+    Tool(Tool),
+    TemporaryPan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransactionId(u64);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,6 +190,9 @@ pub struct Snapshot {
     pub lifecycle: Lifecycle,
     pub revision: u64,
     pub target: Target,
+    /// Idle choice, retained while an explicit manipulation takes input.
+    pub active_tool: Option<Tool>,
+    pub input_route: InputRoute,
     pub committed: Document,
     pub draft: Option<Draft>,
     /// Remains true when a client cannot see another writer’s draft.
@@ -277,6 +288,8 @@ pub struct Session {
     document: Document,
     view_sequence: u64,
     views: BTreeMap<ContextId, view::ViewState>,
+    context_sequence: u64,
+    active_tools: BTreeMap<ContextId, Tool>,
     targets: BTreeMap<ContextId, Target>,
     draft: Option<Draft>,
     next_transaction: u64,
@@ -305,6 +318,8 @@ impl Session {
             }
             self.lifecycle = Lifecycle::Closing;
             self.draft = None;
+            self.active_tools.clear();
+            self.targets.clear();
             self.operations.begin_close();
             self.finish_close();
         }
@@ -318,7 +333,15 @@ impl Session {
     }
 
     pub fn snapshot(&self, context: ContextId) -> Snapshot {
+        let active_tool = self.active_tools.get(&context).copied();
+        let input_route = match self.draft.filter(|d| d.owner == context) {
+            Some(d) if d.suspended => InputRoute::TemporaryPan,
+            Some(d) => InputRoute::Tool(d.tool),
+            None => active_tool.map_or(InputRoute::Navigation, InputRoute::Tool),
+        };
         Snapshot {
+            active_tool,
+            input_route,
             lifecycle: self.lifecycle,
             revision: self.revision,
             target: self.targets.get(&context).copied().unwrap_or_default(),
@@ -332,11 +355,36 @@ impl Session {
         }
     }
 
-    fn can_select(&self, context: ContextId, target: Target) -> Result<(), Rejection> {
+    fn can_change_context(&self, context: ContextId) -> Result<(), Rejection> {
         self.lifecycle.ensure_ready()?;
         if self.draft.is_some_and(|d| d.owner == context) {
             return Err(Rejection::EditInProgress);
         }
+        Ok(())
+    }
+
+    fn can_activate(&self, context: ContextId, tool: Option<Tool>) -> Result<(), Rejection> {
+        self.can_change_context(context)?;
+        if let Some(tool) = tool {
+            self.tool_target(context, tool)?;
+        }
+        Ok(())
+    }
+
+    pub fn activate(&mut self, context: ContextId, tool: Option<Tool>) -> Result<(), Rejection> {
+        self.can_activate(context, tool)?;
+        let previous = match tool {
+            Some(tool) => self.active_tools.insert(context, tool),
+            None => self.active_tools.remove(&context),
+        };
+        if previous != tool {
+            self.context_sequence += 1;
+        }
+        Ok(())
+    }
+
+    fn can_select(&self, context: ContextId, target: Target) -> Result<(), Rejection> {
+        self.can_change_context(context)?;
         if target == Target::Gradient && self.document.mask.is_none() {
             return Err(Rejection::MissingGradient);
         }
@@ -345,18 +393,21 @@ impl Session {
 
     pub fn select(&mut self, context: ContextId, target: Target) -> Result<(), Rejection> {
         self.can_select(context, target)?;
-        self.targets.insert(context, target);
+        if self.targets.insert(context, target).unwrap_or_default() != target {
+            self.context_sequence += 1;
+        }
         Ok(())
     }
 
     fn install(&mut self, node: NodeId, doc: Document) {
         self.operations.invalidate_outputs(None, self.document, doc);
         self.node = node;
+        if self.document.mask.is_some() && doc.mask.is_none() {
+            self.targets.clear();
+            self.active_tools.retain(|_, tool| !matches!(tool, Tool::MaskSlider | Tool::Gradient));
+        }
         self.document = doc;
         self.revision += 1;
-        if doc.mask.is_none() {
-            self.targets.clear();
-        }
     }
 
     fn record(&mut self, author: ContextId, label: &'static str, after: Document) {
@@ -480,6 +531,29 @@ impl Session {
         Ok(target)
     }
 
+    fn can_begin_active(&self, owner: ContextId, revision: u64, tool: Tool, target: Target) -> Result<(), Rejection> {
+        let state = self.snapshot(owner);
+        state.writable(revision)?;
+        if state.active_tool != Some(tool) {
+            return Err(Rejection::ToolChanged);
+        }
+        if self.tool_target(owner, tool)? != target {
+            return Err(Rejection::TargetChanged);
+        }
+        Ok(())
+    }
+
+    pub fn begin_active(
+        &mut self,
+        owner: ContextId,
+        revision: u64,
+        tool: Tool,
+        target: Target,
+    ) -> Result<TransactionId, Rejection> {
+        self.can_begin_active(owner, revision, tool, target)?;
+        self.begin(owner, revision, tool)
+    }
+
     pub fn begin(&mut self, owner: ContextId, revision: u64, tool: Tool) -> Result<TransactionId, Rejection> {
         self.snapshot(owner).writable(revision)?;
         let target = self.tool_target(owner, tool)?;
@@ -494,13 +568,16 @@ impl Session {
         self.draft.as_mut().filter(|d| d.owner == owner && d.id == id).ok_or(Rejection::WrongInteraction)
     }
 
-    pub fn suspend(&mut self, owner: ContextId, id: TransactionId, suspended: bool) -> Result<(), Rejection> {
-        if !suspended {
-            let draft = *self.owned(owner, id)?;
-            if self.tool_target(owner, draft.tool)? != draft.target {
-                return Err(Rejection::TargetChanged);
-            }
+    fn can_suspend(&self, owner: ContextId, id: TransactionId, suspended: bool) -> Result<(), Rejection> {
+        let draft = self.draft.filter(|d| d.owner == owner && d.id == id).ok_or(Rejection::WrongInteraction)?;
+        if !suspended && self.tool_target(owner, draft.tool)? != draft.target {
+            return Err(Rejection::TargetChanged);
         }
+        Ok(())
+    }
+
+    pub fn suspend(&mut self, owner: ContextId, id: TransactionId, suspended: bool) -> Result<(), Rejection> {
+        self.can_suspend(owner, id, suspended)?;
         self.owned(owner, id)?.suspended = suspended;
         Ok(())
     }
@@ -568,8 +645,10 @@ impl Session {
             self.draft = None;
         }
         self.operations.disconnect(owner);
-        if self.lifecycle == Lifecycle::Ready {
-            self.targets.remove(&owner);
+        let tool = self.active_tools.remove(&owner);
+        let target = self.targets.remove(&owner).unwrap_or_default();
+        if tool.is_some() || target != Target::Photo {
+            self.context_sequence += 1;
         }
     }
 }

@@ -129,6 +129,8 @@ Separate the **active tool**, the **target** and the **owner of an interaction**
 | Target removed by an edit or history traversal | Reconcile every affected context in the same transition | Clear invalid selections and return incompatible tools to an idle state |
 | Hide a panel or change layout | Change presentation and optional work demand only | Preserve the active tool, target and document |
 
+Read `Snapshot::active_tool` for the idle choice and `Snapshot::input_route` for the current recipient. `Action::Activate(Some(tool))` switches tools, and `Activate(None)` returns to navigation. Selection stays independent. `BeginActive` checks the expected tool and its resolved target, which is the selection for basic adjustments, the photo for Levels and the gradient for mask tools. Explicit slider and Levels drafts temporarily take input without replacing the idle choice. Use `Suspend` and `Resume` with the transaction ID. The draft lease still applies. Tool changes are visible through the owner's document subscription and leave history unchanged.
+
 In BW Lab, hold Space during a gradient, adjustment slider, mask slider or Levels drag to pan the photo. The session keeps the draft and its writer. Release Space to resume the same interaction after checking its owner, transaction and target. Releasing the mouse first commits the last edit value once. Escape, capture loss, window deactivation or owner disconnect discards the draft. The camera position stays in the desktop view and does not enter document history. Outside a drag, Space retains its normal control binding.
 
 Only one tool owns direct input in a context at a time. Inspectors and background services can continue observing. A command with an explicit target can operate independently of selection, subject to the same transaction rules. Timers carry a context and generation so an expired timer cannot change a later interaction.
@@ -215,8 +217,9 @@ The script commits brightness, contrast, a Levels adjustment and a radial mask w
 
 - **Host.** Create one `Host` per document or use `Viewport::with_editor` for the open photo. The embedding authenticates a stable `ClientId` before calling `connect`. A connection grants document reads and its own context. Grant edits and destination handles separately. Give scripts only a scoped `Client`.
 - **Views.** Each context owns one view. Read `client.query().view_state`, adjust the copy with `fit`, `pan` or `zoom_at` and submit `Action::SetView(view)`. Extent, drag deltas and zoom anchors use physical pixels. The anchor is relative to the viewport center. Camera centers use image pixels. Clients can also set comparison, zones, clipping, overlays and display options. BW Lab keeps window layout, fit insets, centered input policy and widget handles in its adapter.
-- **View revisions.** Even a read-only client can change its own view while another client edits. A change checks the base view revision independently of document revision and returns `StaleView` on a conflict. Query again before updating. `Filter::View` coalesces updates for the owner. Reconnecting with the same identity restores the view within that document session. Undo, Redo and save points track only document state.
-- **Commands.** Use `describe` for the permitted commands and `can_execute` for current availability. Scripts use `run`. Adapters use `query().command(id, action)` and `execute`. Increase IDs per client and session. On a lost reply, resend the original envelope unchanged. The host retains 64 replies per client for the session. After `RetryExpired`, query state before choosing a new command.
+- **View revisions.** Even a read-only client can change its own view while another client edits. A change checks the base view revision independently of document revision and returns `StaleView` on a conflict. Query again before updating. `Filter::View` coalesces updates for the owner. Reconnecting with the same identity restores a retained view. Undo, Redo and save points track only document state.
+- **Commands.** Use `describe` for the permitted commands and `can_execute` for current availability. Scripts use `run`. Adapters use `query().command(id, action)` and `execute`. Increase IDs within each client context. On a lost reply, resend the original envelope unchanged. The host keeps up to 64 replies per retained context. After `RetryExpired`, query state before choosing a new command.
+- **Retention.** Disconnect drops grants, subscriptions, waits, drafts, tool and target. The host keeps views and replies for the 64 most recently disconnected clients. Owners of pending saves or exports enter that queue when their last file operation settles. The background work limit bounds these additional owners to 62. Reconnecting after eviction creates a fresh context. Version 2 envelopes carry the context from `View::command` so old requests return `RetryExpired` even if document revisions match. Authentication still comes from the connection.
 - **Events.** `observe` returns a view and subscription together. Poll for changes, query the current values and unsubscribe when done. Each stream holds 16 events and combines consecutive progress or draft updates. On `ResyncRequired`, observe again. Subscriptions belong to the connection.
 - **Time and work.** Release the client borrow before receiving a `wait` result. Headless hosts call `advance_to` with monotonic elapsed time before each input and wake at `next_deadline` even if no input arrives. BW Lab schedules its own timer. Renew a remote draft within 30 seconds. Disconnect or expiry releases its writer.
 - **Worker availability.** The default host and BW Lab omit `basic.compute`, `document.save` and `document.export` from discovery. Authorized requests return `Error::WorkerUnavailable` until the embedding calls `Host::register_worker` for that command. BW Lab registers preview and histogram workers when it installs a photo.
@@ -271,7 +274,8 @@ An illustrative request for a session at revision 42 uses a versioned envelope. 
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "context_id": "ctx-9",
   "command_id": "c-103",
   "session_id": "s-8",
   "expected_revision": 42,
@@ -292,8 +296,8 @@ An illustrative request for a session at revision 42 uses a versioned envelope. 
 ```
 
 - **Authority.** The host grants access to sessions, contexts, commands and resources. Check permissions for reads, events and writes. Use authorized handles for external resources. An identifier alone grants no access.
-- **Retries.** Within the advertised retry window, look up a command by client, session and command ID after checking access and before checking the live revision. The same payload returns its original receipt or operation ID. Different arguments under that ID fail. A lost reply cannot cause a second Undo. After expiry, inspect state before submitting a new command.
-- **Disconnects.** Prefer bounded batches for scripts. Interactive remote drafts require a renewable lease. Disconnect or lease expiry cancels the draft and releases the writer. Accepted saves and exports remain queryable by their owner after reconnect.
+- **Retries.** Within the advertised retry window, look up a command by client, session, context and command ID after checking access and before checking the live revision. The same payload returns its original receipt or operation ID. Different arguments under that ID fail. A lost reply cannot cause a second Undo. After expiry, inspect state before submitting a new command.
+- **Disconnects.** Prefer bounded batches for scripts. Interactive remote drafts require a renewable lease. Disconnect or lease expiry cancels the draft and releases the writer. Accepted saves and exports continue across disconnect. Reconnect while the context and operation are retained to query their outcomes.
 
 ### Waiting and event delivery
 

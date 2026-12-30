@@ -2,7 +2,7 @@
 use std::time::Duration;
 use super::editing::DESKTOP;
 use super::*;
-use crate::editor::{MaskEdit, Target, Tool, Update};
+use crate::editor::{InputRoute, MaskEdit, Target, Tool, Update};
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
 
 const OVERLAY_DELAY: Duration = Duration::from_millis(500);
@@ -21,7 +21,15 @@ enum Drag {
 
 impl Viewport {
     pub fn editing_gradient(&self) -> bool {
-        self.targets_gradient() && !self.view_state().show_original
+        self.gradient_active() && !self.view_state().show_original
+    }
+
+    pub fn gradient_active(&self) -> bool {
+        self.editor_snapshot().active_tool == Some(Tool::Gradient)
+    }
+
+    pub(super) fn routes_gradient(&self) -> bool {
+        self.editor_snapshot().input_route == InputRoute::Tool(Tool::Gradient) && !self.view_state().show_original
     }
 
     pub fn targets_gradient(&self) -> bool {
@@ -30,8 +38,16 @@ impl Viewport {
 
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
         let target = if active { Target::Gradient } else { Target::Photo };
-        if self.editor_snapshot().target != target || (!active && self.view_state().gradient_overlay) {
-            if self.desktop_transition(cx, |s| s.select(DESKTOP, target)).is_err() {
+        let tool = active.then_some(Tool::Gradient);
+        let state = self.editor_snapshot();
+        if state.target != target || state.active_tool != tool || (!active && self.view_state().gradient_overlay) {
+            if self
+                .desktop_transition(cx, |s| {
+                    s.select(DESKTOP, target)?;
+                    s.activate(DESKTOP, tool)
+                })
+                .is_err()
+            {
                 return;
             }
             self.drag = None;
@@ -121,7 +137,16 @@ impl Viewport {
                 self.photo_point(position).filter(|p| p.iter().all(|v| (0.0..=1.).contains(v))).map(Drag::Draw)
             });
         if self.gradient.drag.is_some() {
-            self.begin_edit(Tool::Gradient, cx);
+            if self
+                .desktop_transition(cx, |s| {
+                    s.begin_active(DESKTOP, s.snapshot(DESKTOP).revision, Tool::Gradient, Target::Gradient)
+                })
+                .is_err()
+            {
+                self.gradient.drag = None;
+            } else {
+                cx.notify();
+            }
         }
     }
 
