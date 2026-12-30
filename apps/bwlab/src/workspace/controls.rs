@@ -1,6 +1,7 @@
 //! The Luma buttons and menus, created once and placed by the views.
 use std::collections::HashMap;
 use std::sync::Arc;
+use opencr_core::editor::{Edit, LevelEdit};
 use opencr_core::tools::ButtonFlag as Flag;
 
 use gpui::{Context, Entity, SharedString, div, prelude::*, px};
@@ -170,7 +171,7 @@ impl Controls {
 
         let reset_levels = icon_button("levels-reset", Icon::RotateCcw, look)
             .on_activate(cx, |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| v.set_levels(v.levels().reset_handles(), cx));
+                this.viewport.update(cx, |v, cx| v.apply_edit(Edit::Levels(LevelEdit::Reset), cx));
             })
             .spawn(cx);
         Self {

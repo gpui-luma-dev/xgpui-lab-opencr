@@ -1,10 +1,11 @@
 //! Run the same document workflow in independent sessions without event subscribers.
 use super::*;
 use opencr_core::editor::{
-    ContextId, Edit, Entry, Field, Rejection, Snapshot, Target,
+    ContextId, Edit, Entry, Field, LevelEdit, MaskEdit, Rejection, Snapshot, Target,
     clients::{Action, ClientId, CommandId, Error, Grants, Host, WaitFor, Worker},
     operations::{Completion, Destination, Input, Job, OperationId, Outcome, Status, Work},
 };
+use opencr_core::engine::{gradient::GradientMask, levels::Handle};
 use std::time::Duration;
 
 const FILE: Destination = Destination(42);
@@ -83,6 +84,18 @@ fn desktop() -> Trace {
     record(&mut cx, &mut trace);
     click(&mut cx, "redo");
     record(&mut cx, &mut trace);
+    for button in ["mask-add", "mask-invert"] {
+        click(&mut cx, button);
+        record(&mut cx, &mut trace);
+    }
+    click(&mut cx, "levels-black");
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    record(&mut cx, &mut trace);
+    for button in ["levels-reset", "mask-remove"] {
+        click(&mut cx, button);
+        record(&mut cx, &mut trace);
+    }
     trace
 }
 
@@ -133,6 +146,22 @@ fn headless(driver: Driver) -> Trace {
     submit(&mut host, Action::History(Direction::Redo));
     record(&mut host, &mut trace);
 
+    submit(&mut host, Action::Mask(MaskEdit::Create(GradientMask::default().shape)));
+    submit(&mut host, Action::Select(Target::Gradient));
+    record(&mut host, &mut trace);
+    let id = submit(&mut host, Action::BeginMask).transaction.unwrap();
+    submit(&mut host, Action::UpdateMask(id, MaskEdit::Inverted(true)));
+    submit(&mut host, Action::Commit(id));
+    record(&mut host, &mut trace);
+    let id = submit(&mut host, Action::BeginLevels).transaction.unwrap();
+    submit(&mut host, Action::UpdateLevels(id, LevelEdit::Move(Handle::Black, 1. / 255.)));
+    submit(&mut host, Action::Commit(id));
+    record(&mut host, &mut trace);
+    for action in [Action::Levels(LevelEdit::Reset), Action::Mask(MaskEdit::Remove)] {
+        submit(&mut host, action);
+        record(&mut host, &mut trace);
+    }
+
     // Query only after both workers finish. Neither subscriptions nor pending waits drive work.
     let mut client = host.client(key).unwrap();
     for ((id, _), (_, _, outcome)) in [save, compute].into_iter().zip(&trace.operations) {
@@ -146,7 +175,13 @@ fn headless(driver: Driver) -> Trace {
 fn desktop_script_and_remote_agree_on_edits_history_and_operation_outcomes() {
     let expected = desktop();
     let states = &expected.states;
-    assert_eq!(states.len(), 4);
+    assert_eq!(states.len(), 9);
+    assert_eq!(states[4].0.target, Target::Gradient);
+    assert!(states[5].0.committed.mask.unwrap().inverted);
+    assert_eq!(states[6].0.committed.levels.point(Handle::Black)[0], 1. / 255.);
+    assert_eq!(states[7].0.committed, states[5].0.committed);
+    assert_eq!(states[8].0.committed, states[3].0.committed);
+    assert_eq!(states[8].0.target, Target::Photo);
     for (index, (brightness, modified, entries)) in
         [(50, true, 1), (0, true, 2), (50, false, 2), (0, true, 2)].into_iter().enumerate()
     {
@@ -248,4 +283,42 @@ fn desktop_zoom_and_comparison_leave_a_remote_camera_and_overlays_alone() {
         })
         .unwrap();
     });
+}
+
+#[test]
+fn remote_mask_and_levels_project_to_the_desktop_only_on_commit() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    viewport.update(&mut cx, |v, cx| {
+        let (key, id) = v
+            .with_editor(cx, |host| {
+                let key = host.connect(ClientId(12), Grants { edit: true, ..Default::default() });
+                let mut client = host.client(key).unwrap();
+                let id = client.run(Action::BeginMask).unwrap().transaction.unwrap();
+                client.run(Action::UpdateMask(id, MaskEdit::Exposure(1.5))).unwrap();
+                (key, id)
+            })
+            .unwrap();
+        assert_eq!(v.adjustments().gradient_mask.unwrap().exposure, 0.);
+        v.with_editor(cx, |host| {
+            let mut client = host.client(key).unwrap();
+            let commit = client.query().command(CommandId(3), Action::Commit(id));
+            let receipt = client.execute(commit.clone()).unwrap();
+            assert_eq!(client.execute(commit), Ok(receipt));
+            client.run(Action::Levels(LevelEdit::Move(Handle::Middle, 0.7))).unwrap();
+        })
+        .unwrap();
+        assert_eq!(v.adjustments().gradient_mask.unwrap().exposure, 1.5);
+        assert_eq!(v.levels().point(Handle::Middle)[0], 0.7);
+        assert!(v.editing_gradient());
+        v.with_editor(cx, |host| host.client(key).unwrap().run(Action::Mask(MaskEdit::Remove)).unwrap())
+            .unwrap();
+        assert!(!v.editing_gradient());
+        assert!(v.adjustments().gradient_mask.is_none());
+        assert!(!v.gradient_overlay_visible());
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("mask-add").is_some());
 }

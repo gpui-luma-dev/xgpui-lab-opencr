@@ -1,5 +1,5 @@
 //! Levels overlays its editable curve on the displayed histogram. Luma buttons own the drag handles and keyboard focus.
-use crate::editor::{Tool, Update};
+use crate::editor::{LevelEdit, Tool, Update};
 use gpui::{
     App, Bounds, DragMoveEvent, Empty, Entity, Hsla, IntoElement, KeyDownEvent, Pixels, Window, canvas, div,
     prelude::*, px, relative,
@@ -151,9 +151,8 @@ impl LevelsEditor {
                         * Point::new(pos.x.as_f32().into(), pos.y.as_f32().into());
                     let value = if vertical(handle) { p.y } else { p.x } as f32;
                     viewport.update(cx, |view, cx| {
-                        let mut levels = view.levels();
-                        levels.move_to(handle, value);
-                        view.update_edit(Tool::Levels, Update::Levels(levels), cx);
+                        let change = LevelEdit::Move(handle, value.clamp(0., 1.));
+                        view.update_edit(Tool::Levels, Update::Level(change), cx);
                     });
                 })
                 .child(div().absolute().inset_0().child(histogram(counts, ink)))

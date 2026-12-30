@@ -121,7 +121,7 @@ impl Section {
             .spawn(cx);
         let reset = icon_button(reset, Icon::RotateCcw, look)
             .on_activate(cx, move |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| v.edit_basic(reset_edit, cx));
+                this.viewport.update(cx, |v, cx| v.apply_edit(reset_edit, cx));
             })
             .spawn(cx);
         let sliders = rows
@@ -134,12 +134,7 @@ impl Section {
                     .value(0.)
                     .enabled(false)
                     .on_event(cx, move |this: &mut Workspace, event, cx| {
-                        this.slider_event(
-                            Tool::Basic(field),
-                            event,
-                            |_, value| Some(Update::Value(value.round() as i8)),
-                            cx,
-                        );
+                        this.slider_event(Tool::Basic(field), event, |value| Update::Value(value.round() as i8), cx);
                     })
                     .spawn(cx)
             })

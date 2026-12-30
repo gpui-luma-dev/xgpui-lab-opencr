@@ -6,6 +6,8 @@ use crate::engine::{
 };
 use std::collections::{BTreeMap, VecDeque};
 
+mod adjustments;
+pub use adjustments::{LevelEdit, MaskEdit};
 pub mod view;
 pub mod operations;
 pub mod clients;
@@ -57,8 +59,10 @@ impl Field {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edit {
+    Levels(LevelEdit),
+    Mask(MaskEdit),
     Set(Field, i8),
     ResetBrightness,
     ResetContrast,
@@ -67,6 +71,8 @@ pub enum Edit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
     MissingGradient,
+    GradientExists,
+    NotRadial,
     OutOfRange,
     StaleRevision,
     StaleView,
@@ -79,7 +85,7 @@ pub enum Rejection {
 }
 
 /// Capture both assumptions so a delayed command cannot follow a tool switch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Command {
     revision: u64,
     target: Target,
@@ -101,16 +107,29 @@ impl Document {
     }
 
     fn edit(&mut self, target: Target, edit: Edit) -> Result<(), Rejection> {
-        let mut basic = self.basic(target);
         match edit {
-            Edit::Set(field, value) if (-100..=100).contains(&value) => *field.slot(&mut basic) = value,
-            Edit::Set(..) => return Err(Rejection::OutOfRange),
-            Edit::ResetBrightness => basic = BasicAdjustments { contrast: basic.contrast, ..Default::default() },
-            Edit::ResetContrast => basic.contrast = Default::default(),
+            Edit::Levels(change) => change.apply(self),
+            Edit::Mask(change) => change.apply(self),
+            Edit::Set(field, value) if (-100..=100).contains(&value) => {
+                self.change_basic(target, |basic| *field.slot(basic) = value)
+            }
+            Edit::Set(..) => Err(Rejection::OutOfRange),
+            Edit::ResetBrightness => self.change_basic(target, |basic| {
+                *basic = BasicAdjustments { contrast: basic.contrast, ..Default::default() };
+            }),
+            Edit::ResetContrast => self.change_basic(target, |basic| basic.contrast = Default::default()),
         }
+    }
+
+    fn change_basic(&mut self, target: Target, change: impl FnOnce(&mut BasicAdjustments)) -> Result<(), Rejection> {
         match target {
-            Target::Photo => self.levels = self.levels.with_basic(basic),
-            Target::Gradient => self.mask.as_mut().ok_or(Rejection::MissingGradient)?.basic = basic,
+            Target::Photo => {
+                let mut basic = self.levels.basic();
+                change(&mut basic);
+                self.levels = self.levels.with_basic(basic);
+            }
+            // An earlier command in the batch may have removed the selected mask.
+            Target::Gradient => change(&mut self.mask.as_mut().ok_or(Rejection::MissingGradient)?.basic),
         }
         Ok(())
     }
@@ -352,7 +371,16 @@ impl Session {
         context: ContextId,
         commands: impl ExactSizeIterator<Item = Command>,
     ) -> Result<Snapshot, (usize, Rejection)> {
-        let label = if commands.len() == 1 { "Adjustment" } else { "Batch" };
+        let mut commands = commands.peekable();
+        let label = if commands.len() == 1 {
+            match commands.peek().unwrap().edit {
+                Edit::Levels(_) => "Levels",
+                Edit::Mask(_) => "Mask",
+                _ => "Adjustment",
+            }
+        } else {
+            "Batch"
+        };
         let next = self.prepare_batch(context, commands)?;
         self.record(context, label, next);
         Ok(self.snapshot(context))
@@ -410,8 +438,8 @@ impl Session {
         Ok(())
     }
 
-    pub fn update(&mut self, owner: ContextId, id: TransactionId, value: Update) -> Result<(), Rejection> {
-        let draft = self.owned(owner, id)?;
+    fn prepare_update(&self, owner: ContextId, id: TransactionId, value: Update) -> Result<Document, Rejection> {
+        let draft = self.draft.filter(|d| d.owner == owner && d.id == id).ok_or(Rejection::WrongInteraction)?;
         if draft.suspended {
             return Err(Rejection::Suspended);
         }
@@ -419,9 +447,22 @@ impl Session {
         match (draft.tool, value) {
             (Tool::Basic(field), Update::Value(v)) => doc.edit(draft.target, Edit::Set(field, v))?,
             (Tool::Levels, Update::Levels(levels)) => doc.levels = levels,
+            (Tool::Levels, Update::Level(change)) => change.apply(&mut doc)?,
             (Tool::Gradient | Tool::MaskSlider, Update::Mask(mask)) => doc.mask = Some(mask),
+            (Tool::Gradient | Tool::MaskSlider, Update::Gradient(change)) => {
+                if matches!(change, MaskEdit::Create(_) | MaskEdit::Remove) {
+                    return Err(Rejection::WrongInteraction);
+                }
+                change.apply(&mut doc)?;
+            }
             _ => return Err(Rejection::WrongInteraction),
         }
+        Ok(doc)
+    }
+
+    pub fn update(&mut self, owner: ContextId, id: TransactionId, value: Update) -> Result<(), Rejection> {
+        let doc = self.prepare_update(owner, id, value)?;
+        let draft = self.owned(owner, id)?;
         if doc != draft.document {
             let old = draft.document;
             draft.document = doc;
@@ -466,6 +507,8 @@ impl Session {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Update {
+    Level(LevelEdit),
+    Gradient(MaskEdit),
     Value(i8),
     Levels(Levels),
     Mask(GradientMask),

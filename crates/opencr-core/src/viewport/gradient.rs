@@ -2,7 +2,7 @@
 use std::time::Duration;
 use super::editing::DESKTOP;
 use super::*;
-use crate::editor::{Target, Tool, Update};
+use crate::editor::{MaskEdit, Target, Tool, Update};
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
 
 const OVERLAY_DELAY: Duration = Duration::from_millis(500);
@@ -180,7 +180,7 @@ impl Viewport {
                 }
             }
         }
-        self.update_edit(Tool::Gradient, Update::Mask(mask), cx);
+        self.update_edit(Tool::Gradient, Update::Gradient(MaskEdit::Shape(mask.shape)), cx);
     }
 
     pub(super) fn end_gradient_drag(&mut self) {

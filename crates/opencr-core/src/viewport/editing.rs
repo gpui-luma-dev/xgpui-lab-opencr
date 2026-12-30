@@ -174,6 +174,10 @@ impl Viewport {
     }
 
     pub fn edit_basic(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.apply_edit(edit, cx);
+    }
+
+    pub fn apply_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let state = self.editor_snapshot();
         if self.has_image() && self.editor.transition(|s| s.apply(DESKTOP, state.command(edit))).is_ok() {
             self.project_edit(state.committed, cx);

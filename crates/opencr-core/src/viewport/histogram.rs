@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui::{Context, Task};
 
 use super::{State, Viewport, editing::DESKTOP};
+use crate::editor::{Edit, LevelEdit};
 use crate::editor::operations::{Completion, Failure, OperationId, Outcome, Work};
 use crate::engine::{
     histogram::{Histogram, Zones},
@@ -76,9 +77,7 @@ impl Viewport {
 
     /// Apply one handle edit to the latest settings, including changes by other controls.
     pub(crate) fn move_level(&mut self, handle: Handle, value: f32, cx: &mut Context<Self>) {
-        let mut levels = self.levels();
-        levels.move_to(handle, value);
-        self.set_levels(levels, cx);
+        self.apply_edit(Edit::Levels(LevelEdit::Move(handle, value.clamp(0., 1.))), cx);
     }
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {

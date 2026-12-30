@@ -203,7 +203,7 @@ Run the [headless example](../crates/opencr-core/examples/editor_clients.rs) fro
 cargo run --locked -p opencr-core --example editor_clients
 ```
 
-The script commits brightness and contrast together. A second client waits for that revision, sends Undo, disconnects and retries the same request after reconnecting. Both use [the Rust API](../crates/opencr-core/src/editor/clients.rs). The example opens no window or network listener.
+The script commits brightness, contrast, a Levels adjustment and a radial mask with local exposure in one batch. A second client waits for that revision, sends Undo, disconnects and retries the same request after reconnecting. Both use [the Rust API](../crates/opencr-core/src/editor/clients.rs). The example opens no window or network listener.
 
 - **Host.** Create one `Host` per document or use `Viewport::with_editor` for the open photo. The embedding authenticates a stable `ClientId` before calling `connect`. A connection grants document reads and its own context. Grant edits and destination handles separately. Give scripts only a scoped `Client`.
 - **Views.** Each context owns one view. Read `client.query().view_state`, adjust the copy with `fit`, `pan` or `zoom_at` and submit `Action::SetView(view)`. Extent, drag deltas and zoom anchors use physical pixels. The anchor is relative to the viewport center. Camera centers use image pixels. Clients can also set comparison, zones, clipping, overlays and display options. BW Lab keeps window layout, fit insets, centered input policy and widget handles in its adapter.
@@ -213,6 +213,14 @@ The script commits brightness and contrast together. A second client waits for t
 - **Time and work.** Release the client borrow before receiving a `wait` result. Headless hosts call `advance_to` with monotonic elapsed time before each input and wake at `next_deadline` even if no input arrives. BW Lab schedules its own timer. Renew a remote draft within 30 seconds. Disconnect or expiry releases its writer.
 - **Worker availability.** The default host and BW Lab omit `basic.compute`, `document.save` and `document.export` from discovery. Authorized requests return `Error::WorkerUnavailable` until the embedding calls `Host::register_worker` for that command. The viewport handles preview and histogram work separately.
 - **Dispatch.** Consume each registered worker’s bounded queue outside the transition. Each accepted client command sends one pinned `Job` already marked running. Return progress and completion through `Host::transition`. Obtain `begin_write` approval before publishing a file. Drain accepted work when shutting down. Closing the receiver disables new requests. A full queue returns `QueueFull`, and a close during handoff yields a terminal dispatch failure. Retrying an accepted envelope returns the original receipt without dispatching again.
+
+### Editing Levels and masks from Rust
+
+Use `Action::Levels(LevelEdit::Move(handle, value))` for a normalized position from 0 to 1. The curve enforces the same spacing and ordering as a desktop drag. `LevelEdit::Reset` resets only the handles. Levels always apply to the photo.
+
+Use `Action::Mask(MaskEdit::Create(shape))` for a linear or radial mask. `Shape` changes the geometry while keeping local adjustments. `Exposure` accepts −5 to +5 EV and `Inverted` takes a boolean. Radial masks also support `Rotation` in degrees from −180 to +180 and `Feather` from 0 to 1. `Remove` clears the mask and returns affected clients to the photo. Creating a mask leaves selection unchanged. Select `Target::Gradient` explicitly to route basic adjustments to it.
+
+For one undo step, mix `Edit::Levels` and `Edit::Mask` with basic edits in `Action::Batch`. The batch target must match the client's current selection. For a live preview, start `BeginLevels` or `BeginMask` and pass the returned transaction ID to `UpdateLevels` or `UpdateMask`. Mask drafts require an existing mask. Create and remove masks outside the draft. The usual `Renew`, `Commit` and `Cancel` commands apply to both tools.
 
 ### A script without a window
 

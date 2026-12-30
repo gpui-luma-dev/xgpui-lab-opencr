@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::{LevelEdit, MaskEdit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
@@ -32,7 +33,13 @@ pub enum Action {
     SetView(ViewState),
     Select(Target),
     Batch { target: Target, edits: Vec<Edit> },
+    Levels(LevelEdit),
+    Mask(MaskEdit),
     History(Direction),
+    BeginLevels,
+    BeginMask,
+    UpdateLevels(TransactionId, LevelEdit),
+    UpdateMask(TransactionId, MaskEdit),
     Begin { target: Target, field: Field },
     Update(TransactionId, i8),
     Renew(TransactionId),
@@ -69,9 +76,31 @@ const SET_VIEW: Descriptor = descriptor(
 const SELECT: Descriptor = descriptor("target.select", "target", Write, HistoryPolicy::None, "receipt", None);
 const BATCH: Descriptor = descriptor(
     "basic.batch",
-    "target, edits[1..256] (set field -100..100 %, reset brightness or contrast)",
+    "selected target, edits[1..256] (basic fields -100..100 %, resets, Levels or mask edits)",
     Write,
     Record,
+    "receipt",
+    None,
+);
+const LEVELS: Descriptor =
+    descriptor("levels.edit", "move handle to 0..1 or reset handles", Write, Record, "receipt", None);
+const MASK: Descriptor = descriptor(
+    "mask.edit",
+    "create or reshape linear/radial, exposure -5..5 EV, invert, rotation -180..180, feather 0..1 or remove",
+    Write,
+    Record,
+    "receipt",
+    None,
+);
+const BEGIN_LEVELS: Descriptor = descriptor("levels.begin", "", Write, HistoryPolicy::None, "transaction", None);
+const BEGIN_MASK: Descriptor = descriptor("mask.begin", "", Write, HistoryPolicy::None, "transaction", None);
+const UPDATE_LEVELS: Descriptor =
+    descriptor("levels.update", "transaction, move handle or reset", Write, HistoryPolicy::None, "receipt", None);
+const UPDATE_MASK: Descriptor = descriptor(
+    "mask.update",
+    "transaction, reshape, exposure, invert, rotation or feather",
+    Write,
+    HistoryPolicy::None,
     "receipt",
     None,
 );
@@ -102,6 +131,12 @@ impl Action {
             Self::SetView(_) => SET_VIEW,
             Self::Select(_) => SELECT,
             Self::Batch { .. } => BATCH,
+            Self::Levels(_) => LEVELS,
+            Self::Mask(_) => MASK,
+            Self::BeginLevels => BEGIN_LEVELS,
+            Self::BeginMask => BEGIN_MASK,
+            Self::UpdateLevels(..) => UPDATE_LEVELS,
+            Self::UpdateMask(..) => UPDATE_MASK,
             Self::History(Direction::Undo) => UNDO,
             Self::History(Direction::Redo) => REDO,
             Self::Begin { .. } => BEGIN,
@@ -113,6 +148,22 @@ impl Action {
             Self::Save(_) => SAVE,
             Self::Export(_) => EXPORT,
             Self::CancelOperation(_) => STOP,
+        }
+    }
+
+    // A failed batch may have stopped before a malformed float later in
+    // the payload. Keep NaNs out of the replay cache without changing which
+    // command failed first.
+    fn valid_payload(&self) -> bool {
+        match self {
+            Self::Levels(edit) | Self::UpdateLevels(_, edit) => edit.validate().is_ok(),
+            Self::Mask(edit) | Self::UpdateMask(_, edit) => edit.validate().is_ok(),
+            Self::Batch { edits, .. } => edits.iter().all(|edit| match edit {
+                Edit::Levels(change) => change.validate().is_ok(),
+                Edit::Mask(change) => change.validate().is_ok(),
+                _ => true,
+            }),
+            _ => true,
         }
     }
 
@@ -149,7 +200,26 @@ enum RequestStatus {
 impl Client<'_> {
     pub fn describe(&self) -> Vec<Descriptor> {
         [
-            SET_VIEW, SELECT, BATCH, UNDO, REDO, BEGIN, UPDATE, RENEW, COMMIT, CANCEL, COMPUTE, SAVE, EXPORT, STOP,
+            SET_VIEW,
+            SELECT,
+            BATCH,
+            LEVELS,
+            MASK,
+            BEGIN_LEVELS,
+            BEGIN_MASK,
+            UPDATE_LEVELS,
+            UPDATE_MASK,
+            UNDO,
+            REDO,
+            BEGIN,
+            UPDATE,
+            RENEW,
+            COMMIT,
+            CANCEL,
+            COMPUTE,
+            SAVE,
+            EXPORT,
+            STOP,
         ]
         .into_iter()
         .filter(|d| self.account().grants.allows(d.permission))
@@ -181,7 +251,6 @@ impl Client<'_> {
         if matches!(&request.action, Action::Batch { edits, .. } if edits.len() > MAX_BATCH) {
             return Err(Rejection::BatchTooLarge.into());
         }
-        // Never cache a malformed floating point payload (NaN is not reflexive).
         if let Action::SetView(view) = request.action {
             view.validate()?;
         }
@@ -231,25 +300,36 @@ impl Client<'_> {
                     .prepare_batch(self.context, commands(request.revision, *target, edits))
                     .map_err(|(i, reason)| Error::Batch(i, reason))?;
             }
+            Action::Renew(id) | Action::Commit(id) | Action::Cancel(id) => {
+                let draft = state
+                    .draft
+                    .filter(|d| d.owner == self.context && d.id == *id)
+                    .ok_or(Rejection::WrongInteraction)?;
+                if draft.suspended && matches!(request.action, Action::Commit(_)) {
+                    return Err(Rejection::Suspended.into());
+                }
+            }
+            Action::Levels(edit) => state.available(state.command(Edit::Levels(*edit)))?,
+            Action::Mask(edit) => state.available(state.command(Edit::Mask(*edit)))?,
             Action::Begin { target, .. } => {
                 state.writable(request.revision)?;
                 if *target != state.target {
                     return Err(Rejection::TargetChanged.into());
                 }
             }
-            Action::Update(id, _) | Action::Renew(id) | Action::Commit(id) | Action::Cancel(id) => {
-                let draft = state
-                    .draft
-                    .filter(|d| d.owner == self.context && d.id == *id)
-                    .ok_or(Rejection::WrongInteraction)?;
-                if draft.suspended && matches!(request.action, Action::Update(..) | Action::Commit(_)) {
-                    return Err(Rejection::Suspended.into());
-                }
-                if let Action::Update(_, value) = request.action
-                    && !(-100..=100).contains(&value)
-                {
-                    return Err(Rejection::OutOfRange.into());
-                }
+            Action::BeginLevels => state.writable(request.revision)?,
+            Action::BeginMask => {
+                state.writable(request.revision)?;
+                session.tool_target(self.context, Tool::Gradient)?;
+            }
+            Action::Update(id, value) => {
+                session.prepare_update(self.context, *id, Update::Value(*value))?;
+            }
+            Action::UpdateLevels(id, edit) => {
+                session.prepare_update(self.context, *id, Update::Level(*edit))?;
+            }
+            Action::UpdateMask(id, edit) => {
+                session.prepare_update(self.context, *id, Update::Gradient(*edit))?;
             }
             Action::CancelOperation(id) => session.can_cancel_operation(self.context, *id)?,
             action => {
@@ -276,6 +356,9 @@ impl Client<'_> {
             RequestStatus::New(destination) => destination,
         };
         let result = self.validate(&request).and_then(|()| self.apply(&request));
+        if result.is_err() && !request.action.valid_payload() {
+            return result;
+        }
         let replies = &mut self.host.accounts.get_mut(&self.connection.client).unwrap().replies;
         if replies.len() == RETRY_WINDOW {
             replies.pop_front();
@@ -300,13 +383,23 @@ impl Client<'_> {
                 Action::History(direction) => {
                     s.traverse(owner, *direction, request.revision)?;
                 }
-                Action::Begin { field, .. } => {
-                    transaction = Some(s.begin(owner, request.revision, Tool::Basic(*field))?)
-                }
-                Action::Update(id, value) => s.update(owner, *id, Update::Value(*value))?,
                 Action::Renew(id) => transaction = Some(*id),
                 Action::Commit(id) => s.commit(owner, *id)?,
                 Action::Cancel(id) => s.cancel(owner, *id)?,
+                Action::Levels(edit) => {
+                    s.apply(owner, s.snapshot(owner).command(Edit::Levels(*edit)))?;
+                }
+                Action::Mask(edit) => {
+                    s.apply(owner, s.snapshot(owner).command(Edit::Mask(*edit)))?;
+                }
+                Action::Begin { field, .. } => {
+                    transaction = Some(s.begin(owner, request.revision, Tool::Basic(*field))?)
+                }
+                Action::BeginLevels => transaction = Some(s.begin(owner, request.revision, Tool::Levels)?),
+                Action::BeginMask => transaction = Some(s.begin(owner, request.revision, Tool::Gradient)?),
+                Action::Update(id, value) => s.update(owner, *id, Update::Value(*value))?,
+                Action::UpdateLevels(id, edit) => s.update(owner, *id, Update::Level(*edit))?,
+                Action::UpdateMask(id, edit) => s.update(owner, *id, Update::Gradient(*edit))?,
                 Action::CancelOperation(id) => s.cancel_operation(owner, *id)?,
                 action => {
                     let id = s.request(owner, action.work().expect("operation command"))?;

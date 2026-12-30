@@ -420,7 +420,7 @@ impl Workspace {
         &mut self,
         tool: Tool,
         event: &xgpui_luma::controls::slider::SliderEvent,
-        update: impl FnOnce(&Viewport, f32) -> Option<Update>,
+        update: impl FnOnce(f32) -> Update,
         cx: &mut Context<Self>,
     ) {
         use xgpui_luma::controls::slider::SliderEvent;
@@ -440,12 +440,10 @@ impl Workspace {
                 // A track press can change the value before DragStarted. Keyboard steps
                 // send ValueChanged followed by Commit without a pointer gesture.
                 SliderEvent::ValueChanged { value, .. } => {
-                    if let Some(value) = update(v, *value) {
-                        if v.editor_snapshot().draft.is_none() {
-                            v.begin_edit(tool, cx);
-                        }
-                        v.update_edit(tool, value, cx);
+                    if draft.is_none() {
+                        v.begin_edit(tool, cx);
                     }
+                    v.update_edit(tool, update(*value), cx);
                 }
                 SliderEvent::DragStarted { .. } => {
                     if draft.is_none() {

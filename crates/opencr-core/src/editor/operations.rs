@@ -70,7 +70,7 @@ pub enum Failure {
     InvalidEdit(Rejection),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Completion {
     Derived,
     Proposed(Edit),
