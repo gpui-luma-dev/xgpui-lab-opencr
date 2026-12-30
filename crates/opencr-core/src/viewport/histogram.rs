@@ -1,10 +1,12 @@
 //! One histogram worker per viewport. Only the foreground task touches viewport state.
-//! A pending request carries no pixels or settings: it always reads the latest photo when started.
+//! The session tracks demand independently of the physical GPU or CPU task.
 use std::sync::Arc;
 
 use gpui::{Context, Task};
 
-use super::{State, Viewport};
+use super::{EditOrigin, State, Viewport, editing::DESKTOP};
+use crate::editor::{Edit, LevelEdit};
+use crate::editor::operations::{Completion, Failure, OperationId, Outcome, Work};
 use crate::engine::{
     histogram::{Histogram, Zones},
     levels::{Handle, Levels},
@@ -12,29 +14,40 @@ use crate::engine::{
 
 #[derive(Default)]
 pub(super) struct Meter {
-    hidden: bool,
     counts: Option<Arc<Histogram>>,
     mapped: Option<Arc<Histogram>>,
     task: Option<Task<()>>,
-    dirty: bool,
-    // Same-photo edits can show intermediate results during a slider drag. Different photos cannot.
-    discard_result: bool,
+    draft: Option<(crate::editor::TransactionId, u64)>,
+    pub(super) latest: Option<OperationId>,
 }
 
 impl Meter {
+    pub(super) fn end_draft(&mut self, id: crate::editor::TransactionId, committed: Option<u64>) {
+        if let Some((source, update)) = self.draft
+            && source == id
+        {
+            self.draft = None;
+            if committed == Some(update) {
+                return;
+            }
+            self.counts = None;
+            self.mapped = None;
+        }
+    }
+
     pub(super) fn invalidate_photo(&mut self) {
         self.counts = None;
         self.mapped = None;
         // A submitted GPU pass cannot be recalled. Keep its slot until it finishes and ignore its result.
-        self.discard_result = self.task.is_some();
-        self.dirty = true;
+        self.latest = None;
+        self.draft = None;
     }
 }
 
 impl Viewport {
     pub fn set_zone_mask(&mut self, zones: Zones, cx: &mut Context<Self>) {
-        if self.zone_mask != zones {
-            self.zone_mask = zones;
+        if self.view_state().zone_mask != zones {
+            self.update_view(|v| v.zone_mask = zones);
             self.render_frame(cx);
             cx.notify();
         }
@@ -42,10 +55,10 @@ impl Viewport {
 
     /// Original view bypasses Levels in the JPEG, RAW and histogram paths.
     pub(super) fn displayed_levels(&self) -> Levels {
-        if self.show_original {
+        if self.view_state().show_original {
             Levels::default()
         } else {
-            self.levels
+            self.levels()
         }
     }
 
@@ -59,24 +72,30 @@ impl Viewport {
     }
 
     pub fn levels(&self) -> Levels {
-        self.levels
+        self.displayed_document().levels
     }
 
     /// Apply one handle edit to the latest settings, including changes by other controls.
     pub(crate) fn move_level(&mut self, handle: Handle, value: f32, cx: &mut Context<Self>) {
-        let mut levels = self.levels;
-        levels.move_to(handle, value);
-        self.set_levels(levels, cx);
+        self.apply_edit(Edit::Levels(LevelEdit::Move(handle, value.clamp(0., 1.))), cx);
     }
 
     pub fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
-        if self.has_image() && self.levels != levels {
-            self.pause_gradient_overlay(cx);
-            self.levels = levels;
-            self.remap_histogram();
-            self.render_frame(cx);
-            cx.notify();
+        if self.has_image() && self.levels() != levels {
+            if self.desktop_transition(cx, |s| s.replace_levels(super::editing::DESKTOP, levels)).is_err() {
+                return;
+            }
+            self.levels_changed(EditOrigin::Desktop, cx);
         }
+    }
+
+    pub(super) fn levels_changed(&mut self, origin: EditOrigin, cx: &mut Context<Self>) {
+        if origin == EditOrigin::Desktop {
+            self.pause_gradient_overlay(cx);
+        }
+        self.remap_histogram();
+        self.render_frame(cx);
+        cx.notify();
     }
 
     fn remap_histogram(&mut self) {
@@ -91,22 +110,35 @@ impl Viewport {
 
     /// Workspaces with a permanently visible plot need no visibility updates.
     pub fn set_histogram_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.histogram.hidden = !visible;
+        self.update_view(|v| v.histogram_visible = visible);
         self.start_histogram_if_needed(cx);
     }
 
     pub(super) fn request_histogram(&mut self, cx: &mut Context<Self>) {
-        self.histogram.dirty = true;
+        if !matches!(self.state, State::Ready { .. }) {
+            return;
+        }
+        let Ok(id) = self.editor.transition(|s| s.request(DESKTOP, Work::Histogram)) else {
+            log::warn!("histogram queue full");
+            return;
+        };
+        self.histogram.latest = Some(id);
         self.start_histogram_if_needed(cx);
     }
 
-    fn start_histogram_if_needed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_histogram_if_needed(&mut self, cx: &mut Context<Self>) {
         let meter = &self.histogram;
-        if meter.hidden || !meter.dirty || meter.task.is_some() || !matches!(self.state, State::Ready { .. }) {
+        if !self.view_state().histogram_visible || meter.task.is_some() || !matches!(self.state, State::Ready { .. }) {
             return;
         }
 
-        self.histogram.dirty = false;
+        let Some(id) = self.histogram.latest else {
+            return;
+        };
+        let Some(job) = self.editor.transition(|s| s.dispatch(id)) else {
+            return;
+        };
+        let attempt = job.attempt;
         let worker = if let Some(jpeg) = &self.jpeg {
             // Share the decoded frame. Never copy or decode the full image for the plot.
             let image = jpeg.image.clone();
@@ -125,12 +157,14 @@ impl Viewport {
             let job = match develop.start_histogram(self.shown_adjustments()) {
                 Ok(job) => job,
                 Err(error) => {
+                    self.editor.transition(|s| s.complete(attempt, Completion::Failed(Failure::Dispatch)));
                     log::warn!("histogram unavailable: {error:#}");
                     return;
                 }
             };
             cx.background_executor().spawn(async move { job.wait() })
         } else {
+            self.editor.transition(|s| s.complete(attempt, Completion::Failed(Failure::Dispatch)));
             return;
         };
 
@@ -138,19 +172,29 @@ impl Viewport {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.histogram.task = None;
-                if std::mem::take(&mut this.histogram.discard_result) {
-                    this.start_histogram_if_needed(cx);
-                    return;
-                }
+                let completion = if result.is_ok() {
+                    Completion::Derived
+                } else {
+                    Completion::Failed(Failure::Worker)
+                };
+                let outcome = this.editor.transition(|s| s.complete(attempt, completion));
                 match result {
-                    Ok(counts) => {
+                    Ok(counts)
+                        if matches!(outcome, Some(Outcome::Succeeded { .. }))
+                            || (this.view_state().histogram_visible
+                                && this.editor.session().intermediate(attempt, this.histogram.latest)) =>
+                    {
+                        this.histogram.draft = job.input.draft;
                         this.histogram.counts = Some(Arc::new(counts));
                         this.remap_histogram();
-                        if !this.histogram.hidden {
+                        if this.view_state().histogram_visible {
                             cx.notify();
                         }
                     }
-                    Err(error) => log::warn!("histogram failed: {error:#}"),
+                    Err(error) if matches!(outcome, Some(Outcome::Failed(_))) => {
+                        log::warn!("histogram failed: {error:#}")
+                    }
+                    _ => {}
                 }
                 this.start_histogram_if_needed(cx);
             });
@@ -161,6 +205,7 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::operations::Status;
     use crate::viewport::{Photo, jpeg::Jpeg};
     use gpui::RenderImage;
     use image::{Frame, Rgba, RgbaImage};
@@ -176,7 +221,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([128, 128, 128, 255])));
                 let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
-                v.install(Photo::Jpeg(jpeg), cx).unwrap();
+                v.install(Photo::Jpeg(jpeg), cx);
                 let mut bins = [0; crate::engine::histogram::BINS];
                 bins[128] = 100;
                 v.histogram.counts = Some(Arc::new(Histogram { channels: [bins; 4] }));
@@ -198,6 +243,35 @@ mod tests {
     }
 
     #[test]
+    fn superseded_same_photo_worker_cannot_publish_when_the_panel_is_hidden() {
+        use gpui::AppContext;
+        let app = gpui::TestAppContext::single();
+        let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_jpeg_support()));
+        app.update(|cx| {
+            view.update(cx, |v, cx| {
+                let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([100, 100, 100, 255])));
+                let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
+                v.install(Photo::Jpeg(jpeg), cx);
+                v.request_histogram(cx);
+                v.set_gradient_mask(
+                    Some(crate::engine::gradient::GradientMask { exposure: 1., ..Default::default() }),
+                    cx,
+                );
+                v.set_histogram_visible(false, cx);
+            })
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.histogram().is_none(), "an obsolete histogram escaped the worker");
+                v.set_histogram_visible(true, cx);
+            })
+        });
+        app.run_until_parked();
+        app.update(|cx| assert!(view.read(cx).histogram().is_some()));
+    }
+
+    #[test]
     fn switching_photos_while_busy_discards_the_old_result_and_caches_the_latest() {
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| xgpui_luma::init(cx).unwrap());
@@ -207,10 +281,13 @@ mod tests {
                 let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([value, value, value, 255])));
                 let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
                 viewport.histogram.invalidate_photo();
-                viewport.install(Photo::Jpeg(jpeg), cx).unwrap();
+                viewport.install(Photo::Jpeg(jpeg), cx);
                 viewport.request_histogram(cx);
                 assert!(viewport.histogram.task.is_some());
-                assert_eq!(viewport.histogram.dirty, value != 20);
+                assert_eq!(
+                    viewport.histogram_operation().unwrap().status,
+                    if value == 20 { Status::Running } else { Status::Queued }
+                );
             }
             viewport.set_histogram_visible(false, cx);
         });

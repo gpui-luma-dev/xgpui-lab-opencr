@@ -10,7 +10,9 @@ use std::sync::Arc;
 use gpui::{App, Bounds, Context, Pixels, RenderImage, Task, point, px, size};
 use image::Frame;
 
-use super::{Camera, Viewport};
+use super::{Camera, Viewport, editing::DESKTOP};
+use crate::editor::TransactionId;
+use crate::editor::operations::{Completion, OperationId, Outcome, Work};
 use crate::engine::{histogram::Zones, levels::Levels};
 use mips::Mips;
 use tones::Tones;
@@ -20,6 +22,7 @@ pub(super) struct Preview {
     frame: Option<PreviewFrame>,
     mips: Arc<Mips>,
     requested: Option<Request>,
+    pub(super) latest: Option<OperationId>,
     tones: Option<Tones>,
     task: Option<Task<()>>,
 }
@@ -39,6 +42,7 @@ struct Request {
 
 /// Keep the overlay, its camera and the matching zoom-out fallback together.
 struct PreviewFrame {
+    draft: Option<(TransactionId, u64)>,
     request: Request,
     overlay: Arc<RenderImage>,
     overview: Option<Arc<RenderImage>>,
@@ -53,9 +57,23 @@ impl Preview {
     /// completion, when its photo ID prevents it from publishing stale pixels.
     pub(super) fn reset_source(&mut self, cx: &mut App) {
         self.requested = None;
+        self.latest = None;
         self.tones = None;
         self.mips = Arc::default();
         self.replace_frame(None, cx);
+    }
+
+    pub(super) fn end_draft(&mut self, id: TransactionId, committed: Option<u64>, cx: &mut App) {
+        if let Some(frame) = self.frame.as_mut()
+            && let Some((source, update)) = frame.draft
+            && source == id
+        {
+            if committed == Some(update) {
+                frame.draft = None;
+            } else {
+                self.replace_frame(None, cx);
+            }
+        }
     }
 
     fn replace_frame(&mut self, frame: Option<PreviewFrame>, cx: &mut App) {
@@ -101,9 +119,10 @@ impl Viewport {
     pub(super) fn jpeg_overlay(&self, bounds: Bounds<Pixels>) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
         let current = self.jpeg_preview.frame.as_ref()?;
         let frame = current.request;
-        let ratio = self.camera.zoom / frame.camera.zoom;
+        let camera = self.view_state().camera;
+        let ratio = camera.zoom / frame.camera.zoom;
         let origin = |axis: usize| {
-            self.window_length(frame.camera.center[axis] - self.camera.center[axis])
+            self.window_length(frame.camera.center[axis] - camera.center[axis])
                 - px(frame.extent[axis] as f32 * 0.5 * ratio / self.scale)
         };
         let dimensions = frame.extent.map(|v| px(v as f32 * ratio / self.scale));
@@ -118,6 +137,7 @@ impl Viewport {
         clipping: bool,
         cx: &mut Context<Self>,
     ) {
+        let view = self.view_state();
         let preview = self.gradient_overlay_visible();
         let mask = self.shown_adjustments().gradient_mask.filter(|m| preview || m.has_edits());
         let request = self
@@ -125,7 +145,7 @@ impl Viewport {
             .as_ref()
             .filter(|_| {
                 (mask.is_some() || clipping || zones.bits() != 0 || levels != Levels::default())
-                    && !self.extent.contains(&0)
+                    && !view.extent.contains(&0)
             })
             .map(|jpeg| Request {
                 mask,
@@ -134,13 +154,25 @@ impl Viewport {
                 grayscale: self.jpeg_grayscale(),
                 clipping,
                 photo: jpeg.image.id,
-                camera: self.camera,
-                extent: self.extent,
+                camera: view.camera,
+                extent: view.extent,
                 zones,
             });
-        if self.jpeg_preview.requested == request {
+        if self.jpeg_preview.requested == request && !self.obsolete(self.jpeg_preview.latest) {
             return;
         }
+        self.jpeg_preview.latest = if request.is_some() {
+            let Ok(id) = self.editor.transition(|s| s.request(DESKTOP, Work::Preview)) else {
+                log::warn!("preview queue full");
+                return;
+            };
+            Some(id)
+        } else {
+            if let Some(id) = self.jpeg_preview.latest {
+                let _ = self.editor.transition(|s| s.cancel_operation(DESKTOP, id));
+            }
+            None
+        };
         self.jpeg_preview.request(request, cx);
         if self.jpeg_preview.task.is_none() {
             self.start_jpeg_preview(cx);
@@ -149,6 +181,10 @@ impl Viewport {
 
     fn start_jpeg_preview(&mut self, cx: &mut Context<Self>) {
         let (Some(request), Some(jpeg)) = (self.jpeg_preview.requested, &self.jpeg) else {
+            return;
+        };
+        let Some(id) = self.jpeg_preview.latest else { return };
+        let Some(job) = self.editor.transition(|s| s.dispatch(id)) else {
             return;
         };
         let source = jpeg.image.clone();
@@ -173,14 +209,23 @@ impl Viewport {
                 (request.mask.is_some() || request.levels != Levels::default())
                     .then(|| wrap(mips.overview(bytes, size, request)))
             });
-            (PreviewFrame { request, overlay: wrap(pixels), overview }, tones)
+            (PreviewFrame { draft: job.input.draft, request, overlay: wrap(pixels), overview }, tones)
         });
         self.jpeg_preview.task = Some(cx.spawn(async move |this, cx| {
             let (frame, tones) = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.jpeg_preview.task = None;
-                this.jpeg_preview.publish(frame, tones, cx);
-                if this.jpeg_preview.requested != Some(request) {
+                let accepted = matches!(
+                    this.editor.transition(|s| s.complete(job.attempt, Completion::Derived)),
+                    Some(Outcome::Succeeded { .. })
+                );
+                if accepted || this.editor.session().intermediate(job.attempt, this.jpeg_preview.latest) {
+                    this.jpeg_preview.publish(frame, tones, cx);
+                } else if this.jpeg_preview.requested.is_some_and(|next| next.same_samples(request)) {
+                    // Sampling is independent of the curve. Reuse it without displaying stale pixels.
+                    this.jpeg_preview.tones = tones;
+                }
+                if this.jpeg_preview.latest != Some(id) {
                     this.start_jpeg_preview(cx);
                 }
             });
@@ -213,4 +258,43 @@ impl Request {
     fn same_samples(self, other: Self) -> bool {
         self.same_adjusted_source(other) && self.camera == other.camera && self.extent == other.extent
     }
+}
+
+/// A separate raster for the requesting client. Never sample the desktop frame.
+pub(super) fn client_preview(
+    source: &RenderImage,
+    size: [u32; 2],
+    view: super::ViewState,
+    document: crate::editor::Document,
+) -> image::RgbaImage {
+    let bytes = source.as_bytes(0).expect("decoded JPEG");
+    if view.show_original {
+        let [w, h] = size;
+        let photo = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, bytes).expect("decoded JPEG");
+        let [width, height] = view.extent;
+        return image::RgbaImage::from_fn(width, height, |x, y| {
+            let at = |i: u32, axis: usize| {
+                view.camera.center[axis] + (i as f32 + 0.5 - view.extent[axis] as f32 * 0.5) / view.camera.zoom
+            };
+            let (x, y) = (at(x, 0), at(y, 1));
+            if !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) {
+                return image::Rgba([0; 4]);
+            }
+            let mut pixel = image::imageops::sample_bilinear(&photo, x / w as f32, y / h as f32).unwrap();
+            pixel.0.swap(0, 2);
+            pixel
+        });
+    }
+    Request {
+        mask: document.mask.filter(|m| m.has_edits()),
+        preview: false,
+        levels: document.levels,
+        grayscale: true,
+        clipping: false,
+        photo: source.id,
+        camera: view.camera,
+        extent: view.extent,
+        zones: Default::default(),
+    }
+    .raster(bytes, size, &mut None, &Mips::default(), true)
 }

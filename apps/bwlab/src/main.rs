@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opencr_core::assets::Assets;
-use opencr_core::{Open, Quit, quit};
+use opencr_core::{Open, Quit};
 
 const USAGE: &str = "usage: bwlab [file.dng | file.jpg | file.jpeg]";
 
@@ -37,7 +37,6 @@ fn main() {
         }
     };
     gpui_platform::application().with_assets(Assets).run(move |cx| {
-        cx.on_action(quit);
         // Nothing reopens the window, so closing it ends the app.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -55,7 +54,13 @@ fn main() {
             xgpui_luma::focus::bind_default_focus_keys(cx);
             xgpui_luma::key_handling::bind_default_control_keys(cx);
             workspace::bind_keys(cx);
-            workspace::open(cx, path).map(|_| ())
+            let window = workspace::open(cx, path)?;
+            cx.on_action(move |_: &Quit, cx| {
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| window.request_close(cx));
+                });
+            });
+            Ok(())
         }) {
             eprintln!("failed to open bwlab: {error:?}");
         }

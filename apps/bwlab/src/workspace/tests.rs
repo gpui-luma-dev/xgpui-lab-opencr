@@ -1,4 +1,6 @@
 //! The workspace driven through its window.
+mod client_parity;
+mod suspension;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use xgpui_luma::theme::ThemeMode;
 
@@ -787,6 +789,12 @@ fn levels_handles_edit_the_curve_and_reset_without_moving_the_photo() {
     );
     drag(&mut cx, "levels-black", 30., 0.);
     assert!(state(&mut cx).point(Handle::Black)[0] > 0.09, "{:?}", state(&mut cx));
+    let edited = state(&mut cx);
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx), Levels::default());
+    click(&mut cx, "redo");
+    assert_eq!(state(&mut cx), edited);
     drag(&mut cx, "levels-high", -30., 0.);
     assert!(state(&mut cx).point(Handle::White)[0] < 0.91);
     drag(&mut cx, "levels-shadows", 0., -22.);
@@ -919,6 +927,10 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
         (full, clear)
     };
     let drawn = state(&mut cx).0.unwrap();
+    click(&mut cx, "undo");
+    assert_eq!(state(&mut cx), (Some(Default::default()), true));
+    click(&mut cx, "redo");
+    assert_eq!(state(&mut cx), (Some(drawn), true));
     let (full, clear) = endpoints(drawn);
     assert!((full[0] - 0.3).abs() < 0.01 && (clear[0] - 0.7).abs() < 0.01, "{drawn:?}");
     click(&mut cx, "mask-hide");
@@ -1096,6 +1108,16 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     let global = |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).levels()).unwrap();
     let before = global(&mut cx);
     click(&mut cx, "mask-add");
+    let toggle_masks = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |this, _, cx| {
+                this.change(cx, |layout| layout.toggle_collapsed(PanelId::Masks));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    toggle_masks(&mut cx);
+    toggle_masks(&mut cx);
     let slider = cx.debug_bounds("basic-brightness").unwrap();
     cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
     cx.run_until_parked();
@@ -1103,7 +1125,18 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     let active =
         |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).active_basic()).unwrap();
     let masked = active(&mut cx);
-    assert!(masked.brightness > 0);
+    assert_eq!(masked.brightness, 50);
+
+    use opencr_core::editor::{ContextId, Edit, Field, Session, Target};
+    let mut script = Session::default();
+    let client = ContextId(0);
+    script.replace_mask(client, Some(Default::default())).unwrap();
+    script.select(client, Target::Gradient).unwrap();
+    script.activate(client, Some(Tool::Gradient)).unwrap();
+    let command = script.snapshot(client).command(Edit::Set(Field::Brightness, 50));
+    let expected = script.apply(client, command).unwrap();
+    let desktop = window.update(&mut cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    assert_eq!(desktop, expected);
     click(&mut cx, "mask-done");
     assert_eq!(active(&mut cx), before.basic());
     let slider = cx.debug_bounds("basic-brightness").unwrap();
@@ -1116,4 +1149,172 @@ fn brightness_during_linear_edit_leaves_global_settings_alone() {
     click(&mut cx, "basic-reset");
     assert_eq!(active(&mut cx), Default::default());
     assert_eq!(global(&mut cx), changed);
+}
+
+#[test]
+fn slider_drag_is_one_cancellable_history_entry() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let state =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    let before = state(&mut cx);
+    let bounds = cx.debug_bounds("basic-brightness").unwrap();
+    let start = bounds.center() + gpui::point(px(18.), px(0.));
+    let end = start + gpui::point(px(18.), px(0.));
+    let drag = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(start + gpui::point(px(7.), px(0.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    drag(&mut cx);
+    assert!(state(&mut cx).draft.unwrap().updates >= 2);
+    assert_eq!(state(&mut cx).revision, before.revision);
+    assert_eq!(state(&mut cx).committed.mask, before.committed.mask);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx), before);
+    drag(&mut cx);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let edited = state(&mut cx);
+    assert_eq!(edited.revision, before.revision + 1);
+    assert!(edited.basic().brightness > 0);
+    click(&mut cx, "undo");
+    assert_eq!(state(&mut cx).committed.mask, before.committed.mask);
+    cx.simulate_keystrokes("cmd-shift-z");
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx).committed.mask, edited.committed.mask);
+}
+
+#[test]
+fn lost_capture_discards_the_mask_preview_and_releases_the_writer() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add");
+    let state =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    let start = state(&mut cx);
+    let slider = cx.debug_bounds("mask-exposure").unwrap();
+    let point = slider.center() + gpui::point(px(22.), px(0.));
+    cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_ne!(state(&mut cx).draft.unwrap().document, start.committed);
+    cx.simulate_mouse_move(slider.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(state(&mut cx), start);
+    click(&mut cx, "mask-invert");
+    assert!(state(&mut cx).committed.mask.unwrap().inverted);
+}
+
+#[test]
+fn remote_client_observes_luma_undoes_once_and_expires_without_input() {
+    use opencr_core::editor::{
+        Direction, Field, Target,
+        clients::{Action, ClientId, CommandId, Filter, Grants, LEASE, WaitFor},
+    };
+
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let (remote, subscription, ready) = viewport.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            let key = host.connect(ClientId(42), Grants { edit: true, ..Default::default() });
+            let mut client = host.client(key).unwrap();
+            let initial = client.observe(Filter::Document).unwrap();
+            let ready = client.wait(WaitFor::Revision(initial.view.snapshot.revision + 1), LEASE).unwrap();
+            (key, initial.subscription, ready)
+        })
+        .unwrap()
+    });
+    let bounds = cx.debug_bounds("basic-brightness").unwrap();
+    cx.simulate_click(bounds.center() + gpui::point(bounds.size.width * 0.25, px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    let committed = ready.try_recv().unwrap().unwrap();
+    viewport.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            let mut client = host.client(remote).unwrap();
+            let view = client.query();
+            assert_eq!(view.snapshot.basic().brightness, 50);
+            let events = std::iter::from_fn(|| client.poll(subscription).unwrap()).collect::<Vec<_>>();
+            assert_eq!(events.last().unwrap().sequence, committed.sequence);
+            let undo = view.command(CommandId(1), Action::History(Direction::Undo));
+            let receipt = client.execute(undo.clone()).unwrap();
+            assert_eq!(client.execute(undo), Ok(receipt));
+            client.run(Action::Begin { target: Target::Photo, field: Field::Whites }).unwrap();
+        })
+        .unwrap();
+        assert_eq!(v.levels().basic().brightness, 0);
+        assert!(v.editor_snapshot().draft.is_some());
+    });
+    cx.run_until_parked();
+    app.executor().advance_clock(LEASE);
+    cx.run_until_parked();
+    viewport.update(&mut cx, |v, _| assert!(v.editor_snapshot().draft.is_none()));
+    click(&mut cx, "redo");
+    viewport.update(&mut cx, |v, _| assert_eq!(v.levels().basic().brightness, 50));
+}
+
+#[test]
+fn closing_the_window_requires_current_discard_consent() {
+    use opencr_core::editor::{Edit, Field};
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let view = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let edit = |cx: &mut VisualTestContext, n| {
+        view.update(cx, |v, cx| v.apply_edit(Edit::Set(Field::Brightness, n), cx));
+    };
+    let close = |cx: &mut VisualTestContext| {
+        window.update(cx, |_, window, cx| window.request_close(cx)).unwrap();
+        cx.run_until_parked();
+    };
+    edit(&mut cx, 20);
+    close(&mut cx);
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(view.update(&mut cx, |v, _| v.active_basic().brightness), 20);
+    close(&mut cx);
+    edit(&mut cx, 40);
+    app.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert!(app.has_pending_prompt());
+    assert_eq!(app.windows().len(), 1);
+    app.simulate_prompt_answer("Discard");
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
+}
+
+#[test]
+fn closing_the_window_waits_for_an_accepted_write() {
+    use opencr_core::editor::{
+        Lifecycle,
+        operations::{Completion, Destination, Work},
+    };
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let view = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let job = view.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            host.transition(|session| {
+                let id = session.request(opencr_core::editor::ContextId(0), Work::Save(Destination(12))).unwrap();
+                let job = session.dispatch(id).unwrap();
+                assert!(session.begin_write(job.attempt));
+                job
+            })
+        })
+        .unwrap()
+    });
+    window.update(&mut cx, |_, window, cx| window.request_close(cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
+    view.update(&mut cx, |v, cx| {
+        assert_eq!(v.editor_snapshot().lifecycle, Lifecycle::Closing);
+        v.with_editor(cx, |host| host.transition(|s| s.complete(job.attempt, Completion::Written))).unwrap();
+    });
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
 }

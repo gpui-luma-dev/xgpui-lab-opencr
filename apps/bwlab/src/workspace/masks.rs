@@ -1,6 +1,7 @@
-//! One local adjustment. The viewport owns both the edit and its on-photo handles.
+//! One local adjustment. The session selects the target and the viewport draws its handles.
 use gpui::{App, Context, Entity, div, prelude::*, px};
 use opencr_core::{
+    editor::{Edit, MaskEdit, Update},
     engine::gradient::{GradientMask, Shape, Ellipse},
     viewport::Viewport,
 };
@@ -32,7 +33,7 @@ impl Masks {
             text_button(id, label, look)
                 .on_activate(cx, move |this: &mut Workspace, cx| {
                     this.viewport.update(cx, |v, cx| {
-                        v.set_gradient_mask(Some(GradientMask { shape, ..Default::default() }), cx);
+                        v.apply_edit(Edit::Mask(MaskEdit::Create(shape)), cx);
                         v.edit_gradient(true, cx);
                     })
                 })
@@ -66,54 +67,45 @@ impl Masks {
             .label("Invert")
             .on_value_changed(cx, |this: &mut Workspace, inverted, cx| {
                 this.viewport.update(cx, |v, cx| {
-                    if let Some(mut mask) = v.adjustments().gradient_mask {
-                        mask.inverted = inverted;
-                        v.set_gradient_mask(Some(mask), cx);
-                    }
+                    v.apply_edit(Edit::Mask(MaskEdit::Inverted(inverted)), cx);
                 });
             })
             .spawn(cx);
         let remove = text_button("mask-remove", "Remove", look)
             .size(radix::ButtonSize::One)
             .on_activate(cx, |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| v.set_gradient_mask(None, cx));
+                this.viewport.update(cx, |v, cx| v.apply_edit(Edit::Mask(MaskEdit::Remove), cx));
             })
             .spawn(cx);
-        let mut slider = |id, range, initial, edit: fn(&mut GradientMask, f32)| {
+        let mut slider = |id, range, initial, edit: fn(f32) -> MaskEdit| {
             radix::Slider::new(id)
                 .look(look)
                 .range(range)
                 .step(1.)
                 .value(initial)
-                .on_value_changed(cx, move |this: &mut Workspace, _, value, cx| {
-                    this.viewport.update(cx, |v, cx| {
-                        if let Some(mut mask) = v.adjustments().gradient_mask {
-                            edit(&mut mask, value);
-                            v.set_gradient_mask(Some(mask), cx);
-                        }
-                    });
+                .on_event(cx, move |this: &mut Workspace, event, cx| {
+                    this.slider_event(super::Tool::MaskSlider, event, |value| Update::Gradient(edit(value)), cx);
                 })
                 .spawn(cx)
         };
-        let exposure = slider("mask-exposure", -50.0..50.0, 0., |m, v| m.exposure = v / 10.);
-        let rotation = slider("mask-rotation", -180.0..180.0, 0., |m, v| {
-            if let Shape::Radial(e) = &mut m.shape {
-                e.angle = v;
-            }
-        });
-        let feather = slider("mask-feather", 0.0..100.0, 50., |m, v| {
-            if let Shape::Radial(e) = &mut m.shape {
-                e.feather = v / 100.;
-            }
-        });
+        let exposure = slider("mask-exposure", -50.0..50.0, 0., |v| MaskEdit::Exposure(v / 10.));
+        let rotation = slider("mask-rotation", -180.0..180.0, 0., MaskEdit::Rotation);
+        let feather = slider("mask-feather", 0.0..100.0, 50., |v| MaskEdit::Feather(v / 100.));
         Self { linear, radial, edit, done, show, hide, invert, remove, exposure, rotation, feather }
     }
 
-    pub fn sync(&self, mask: Option<GradientMask>, cx: &mut App) {
+    pub fn sync(&self, enabled: bool, mask: Option<GradientMask>, cx: &mut App) {
         let mask = mask.unwrap_or_default();
-        self.invert.update(cx, |toggle, cx| toggle.set_data(mask.inverted, cx));
+        for button in [&self.linear, &self.radial, &self.remove] {
+            button.update(cx, |button, cx| button.set_enabled(enabled, cx));
+        }
+        self.invert.update(cx, |toggle, cx| {
+            toggle.set_enabled(enabled, cx);
+            toggle.set_data(mask.inverted, cx);
+        });
         let mut sync = |slider: &Slider, value: f32| {
             slider.update(cx, |s, cx| {
+                s.set_enabled(enabled, cx);
                 if s.value() != value.round() {
                     s.set_value(value.round(), cx);
                 }
@@ -134,7 +126,7 @@ impl Masks {
         let Some(mask) = v.adjustments().gradient_mask else {
             return body.child(self.linear.clone()).child(self.radial.clone());
         };
-        let editing = v.editing_gradient();
+        let editing = v.gradient_active();
         let title = match mask.shape {
             Shape::Linear { .. } => "Linear gradient",
             Shape::Radial(_) => "Radial gradient",

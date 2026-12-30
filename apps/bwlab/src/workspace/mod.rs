@@ -22,10 +22,12 @@ use gpui::{
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 use opencr_core::{
+    editor::{Direction, Tool, TransactionId, Update},
     tools::{LevelsEditor, ZoneSystem},
     viewport::Viewport,
 };
 use xgpui_luma::focus::LumaFocusScopeExt;
+use xgpui_luma::key_handling::ActivateControl;
 use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
 
@@ -47,7 +49,9 @@ actions!(
         /// Show the photo alone on the whole screen, as Lightroom's F does, or go back.
         ToggleFullScreen,
         /// Go back from full screen.
-        ExitFullScreen
+        ExitFullScreen,
+        Undo,
+        Redo
     ]
 );
 
@@ -59,6 +63,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("shift-tab", ToggleSurround, context),
         KeyBinding::new("f", ToggleFullScreen, context),
+        KeyBinding::new("cmd-z", Undo, context),
+        KeyBinding::new("cmd-shift-z", Redo, context),
         KeyBinding::new("escape", ExitFullScreen, context),
     ]);
 }
@@ -93,6 +99,7 @@ pub(crate) struct Workspace {
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
+    slider_drag: Option<TransactionId>,
     /// The work area under the top bar, as last drawn.
     area: [f32; 2],
     /// Where the last pressed panel header or toolbar grip was held.
@@ -136,6 +143,11 @@ impl Workspace {
                 .with_monochrome_default()
                 .with_clipping_warnings()
         });
+        Viewport::observe_document(&viewport, window, cx);
+        let document = viewport.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            document.update(cx, |v, cx| v.request_window_close(window, cx)).unwrap_or(true)
+        });
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
             viewport.set_fit_insets(fit_insets(), cx);
@@ -145,14 +157,24 @@ impl Workspace {
         cx.observe(&viewport, |this, viewport, cx| {
             let v = viewport.read(cx);
             let mask = v.adjustments().gradient_mask;
-            this.basic.sync(v.has_image(), v.active_basic(), cx);
-            this.masks.sync(mask, cx);
+            let basic = v.active_basic();
+            let enabled = v.desktop_can_edit();
+            let state = v.editor_snapshot();
+            this.controls.sync_history(state, cx);
+            this.basic.sync(enabled, basic, cx);
+            this.masks.sync(enabled, mask, cx);
             cx.notify();
         })
         .detach();
         // Closing a panel or hiding the surround can take the focused control with it, and the
         // workspace's keys are only heard from inside its focus scope.
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_scope, cx)).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.cancel_edit(cx);
+            }
+        })
+        .detach();
         let layout = Layout::default();
         let controls = Controls::new(&look, &layout, cx);
         let zones = cx.new(|cx| ZoneSystem::new(&look, cx));
@@ -172,6 +194,7 @@ impl Workspace {
             controls,
             hosts: [Some(Side::Left), Some(Side::Right), None].map(|side| hosts::Host::new(side, &layout, cx)),
             dragging_panel: None,
+            slider_drag: None,
             layout,
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
@@ -225,9 +248,6 @@ impl Workspace {
             Default::default()
         };
         self.viewport.update(cx, |view, cx| {
-            if !visible(PanelId::Masks) {
-                view.edit_gradient(false, cx);
-            }
             view.set_histogram_visible(zones || visible(PanelId::Histogram) || visible(PanelId::Levels), cx);
             view.set_zone_mask(mask, cx);
             view.set_original_visible(visible(PanelId::OriginalImage), cx);
@@ -347,7 +367,110 @@ impl Workspace {
         cx.notify();
     }
 
+    fn history(&self, direction: Direction, cx: &mut Context<Self>) {
+        self.viewport.update(cx, |v, cx| v.history(direction, cx));
+    }
+
+    /// Keep tracking the pointer even if a panel disappears during an edit.
+    fn edit_capture(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let owner = cx.entity();
+        let viewport = self.viewport.clone();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                    if phase.capture()
+                        && event.button == gpui::MouseButton::Left
+                        && let Some(d) = viewport.read(cx).editor_snapshot().draft
+                    {
+                        viewport.update(cx, |v, cx| {
+                            v.end_temporary_pan(cx);
+                            v.finish_edit(d.tool, cx);
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let viewport = &owner.read(cx).viewport;
+                    let Some(draft) = viewport.read(cx).editor_snapshot().draft else {
+                        return;
+                    };
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        if draft.suspended
+                            && viewport.clone().update(cx, |v, cx| v.move_temporary_pan(event.position, cx))
+                        {
+                            cx.stop_propagation();
+                        }
+                    } else {
+                        // A move without the pressed button means the release was lost.
+                        owner.update(cx, |this, cx| {
+                            if this.cancel_edit(cx) {
+                                cx.stop_active_drag(window);
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.viewport.update(cx, |v, cx| v.cancel_edit(cx))
+    }
+
+    fn slider_event(
+        &mut self,
+        tool: Tool,
+        event: &xgpui_luma::controls::slider::SliderEvent,
+        update: impl FnOnce(f32) -> Update,
+        cx: &mut Context<Self>,
+    ) {
+        use xgpui_luma::controls::slider::SliderEvent;
+        self.viewport.update(cx, |v, cx| {
+            // A captured control may keep sending events after Escape or
+            // disconnect. A late value cannot start a second transaction.
+            let draft = v.editor_snapshot().draft;
+            let stale = self.slider_drag.is_some_and(|id| draft.is_none_or(|d| d.id != id));
+            if matches!(event, SliderEvent::Commit { .. } | SliderEvent::DragEnded { .. }) {
+                self.slider_drag = None;
+            }
+            if stale {
+                cx.notify();
+                return;
+            }
+            match event {
+                // A track press can change the value before DragStarted. Keyboard steps
+                // send ValueChanged followed by Commit without a pointer gesture.
+                SliderEvent::ValueChanged { value, .. } => {
+                    if draft.is_none() {
+                        v.begin_edit(tool, cx);
+                    }
+                    v.update_edit(tool, update(*value), cx);
+                }
+                SliderEvent::DragStarted { .. } => {
+                    if draft.is_none() {
+                        v.begin_edit(tool, cx);
+                    }
+                    self.slider_drag = v.editor_snapshot().draft.filter(|d| d.tool == tool).map(|d| d.id);
+                }
+                SliderEvent::Commit { .. } => v.finish_edit(tool, cx),
+                SliderEvent::DragEnded { .. } if v.editor_snapshot().draft.is_some_and(|d| d.tool == tool) => {
+                    // DragEnded without a preceding Commit means the control lost capture.
+                    v.cancel_edit(cx);
+                }
+                _ => {}
+            }
+        });
+    }
+
     fn exit_full_screen(&mut self, _: &ExitFullScreen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_edit(cx) {
+            cx.stop_active_drag(window);
+            return;
+        }
         if self.dragging_panel.is_some() && cx.stop_active_drag(window) {
             return;
         }
@@ -436,8 +559,39 @@ impl Render for Workspace {
         let root = div()
             .luma_focus_scope(&self.focus_scope)
             .on_action(cx.listener(|this, _: &opencr_core::Open, _, cx| this.open_file(cx)))
+            // Focused Luma buttons bind Space to ActivateControl. Only claim it
+            // while a desktop interaction owns the pointer.
+            .capture_action(cx.listener(|this, action: &ActivateControl, window, cx| {
+                if action.key.as_ref() == "space"
+                    && this.viewport.update(cx, |v, cx| v.begin_temporary_pan(window.mouse_position(), cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "space"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                    && this.viewport.update(cx, |v, cx| v.begin_temporary_pan(window.mouse_position(), cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" && this.viewport.update(cx, |v, cx| v.end_temporary_pan(cx)) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::toggle_surround))
             .on_action(cx.listener(Self::toggle_full_screen))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    this.cancel_edit(cx);
+                    this.slider_drag = None;
+                }
+            }))
+            .child(self.edit_capture(cx))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(Direction::Undo, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(Direction::Redo, cx)))
             .on_action(cx.listener(Self::exit_full_screen))
             .size_full()
             .flex()

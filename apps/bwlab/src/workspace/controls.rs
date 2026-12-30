@@ -1,6 +1,7 @@
 //! The Luma buttons and menus, created once and placed by the views.
 use std::collections::HashMap;
 use std::sync::Arc;
+use opencr_core::editor::{Edit, LevelEdit};
 use opencr_core::tools::ButtonFlag as Flag;
 
 use gpui::{Context, Entity, SharedString, div, prelude::*, px};
@@ -47,6 +48,7 @@ pub(super) struct Controls {
     panels: HashMap<PanelId, PanelControls>,
     /// Shows and hides panels, from the top bar.
     pub panels_menu: Entity<PopupMenu>,
+    history: [Entity<Button>; 2],
     /// The top bar's buttons, left to right.
     pub top_bar: Vec<Entity<Button>>,
     pub toolbar_grip: Entity<Button>,
@@ -79,13 +81,20 @@ impl Controls {
         let theme = icon_button("theme", Icon::SunMoon, look)
             .on_activate(cx, |this: &mut Workspace, cx| this.toggle_theme(cx))
             .spawn(cx);
-        // Nothing is behind the disabled ones yet.
+        let history = [("undo", "Undo", super::Direction::Undo), ("redo", "Redo", super::Direction::Redo)].map(
+            |(id, label, direction)| {
+                text_button(id, label, look)
+                    .enabled(false)
+                    .on_activate(cx, move |this: &mut Workspace, cx| this.history(direction, cx))
+                    .spawn(cx)
+            },
+        );
         let mut disabled = |id, label| text_button(id, label, look).enabled(false).spawn(cx);
         let top_bar = vec![
             disabled("zoom", "Fit"),
             open,
-            disabled("undo", "Undo"),
-            disabled("redo", "Redo"),
+            history[0].clone(),
+            history[1].clone(),
             disabled("export", "Export"),
             theme,
         ];
@@ -162,10 +171,11 @@ impl Controls {
 
         let reset_levels = icon_button("levels-reset", Icon::RotateCcw, look)
             .on_activate(cx, |this: &mut Workspace, cx| {
-                this.viewport.update(cx, |v, cx| v.set_levels(v.levels().reset_handles(), cx));
+                this.viewport.update(cx, |v, cx| v.apply_edit(Edit::Levels(LevelEdit::Reset), cx));
             })
             .spawn(cx);
         Self {
+            history,
             reset_levels,
             panels,
             panels_menu,
@@ -176,6 +186,12 @@ impl Controls {
             presets,
             presets_open,
             close_presets,
+        }
+    }
+
+    pub fn sync_history(&self, state: opencr_core::editor::Snapshot, cx: &mut gpui::App) {
+        for (button, direction) in self.history.iter().zip([super::Direction::Undo, super::Direction::Redo]) {
+            button.update(cx, |b, cx| b.set_enabled(state.history(direction, state.revision).is_ok(), cx));
         }
     }
 

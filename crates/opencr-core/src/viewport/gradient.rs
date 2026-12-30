@@ -1,15 +1,14 @@
 //! Transient editing state stays separate from the photo's gradient mask.
 use std::time::Duration;
-use crate::engine::levels::BasicAdjustments;
+use super::editing::DESKTOP;
 use super::*;
+use crate::editor::{InputRoute, MaskEdit, Target, Tool, Update};
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
 
 const OVERLAY_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Editor {
-    active: bool,
-    overlay: bool,
     /// A pending restore temporarily suppresses the user's overlay choice.
     restore: Option<Task<()>>,
     drag: Option<Drag>,
@@ -22,13 +21,38 @@ enum Drag {
 
 impl Viewport {
     pub fn editing_gradient(&self) -> bool {
-        self.gradient.active && self.adjust.gradient_mask.is_some() && !self.show_original
+        self.gradient_active() && !self.view_state().show_original
+    }
+
+    pub fn gradient_active(&self) -> bool {
+        self.editor_snapshot().active_tool == Some(Tool::Gradient)
+    }
+
+    pub(super) fn routes_gradient(&self) -> bool {
+        self.editor_snapshot().input_route == InputRoute::Tool(Tool::Gradient) && !self.view_state().show_original
+    }
+
+    pub fn targets_gradient(&self) -> bool {
+        self.editor_snapshot().target == Target::Gradient
     }
 
     pub fn edit_gradient(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.gradient.active != active || (!active && self.gradient.overlay) {
+        let target = if active { Target::Gradient } else { Target::Photo };
+        let tool = active.then_some(Tool::Gradient);
+        let state = self.editor_snapshot();
+        if state.target != target || state.active_tool != tool || (!active && self.view_state().gradient_overlay) {
+            if self
+                .desktop_transition(cx, |s| {
+                    s.select(DESKTOP, target)?;
+                    s.activate(DESKTOP, tool)
+                })
+                .is_err()
+            {
+                return;
+            }
             self.drag = None;
-            self.gradient = Editor { active, overlay: active, ..Default::default() };
+            self.gradient = Editor::default();
+            self.update_view(|v| v.gradient_overlay = active);
             self.render_frame(cx);
             cx.notify();
         }
@@ -36,19 +60,19 @@ impl Viewport {
 
     /// The overlay is display-only and can be toggled independently of the handles.
     pub fn gradient_overlay_visible(&self) -> bool {
-        self.gradient.overlay
+        self.view_state().gradient_overlay
             && self.gradient.restore.is_none()
             && self.adjust.gradient_mask.is_some()
-            && !self.show_original
+            && !self.view_state().show_original
     }
 
     /// Each adjustment replaces the timer. Dropping the editor cancels it too.
     pub(super) fn pause_gradient_overlay(&mut self, cx: &mut Context<Self>) {
-        if !self.gradient.overlay {
+        if !self.view_state().gradient_overlay {
             return;
         }
         if !self.editing_gradient() {
-            self.gradient.overlay = false;
+            self.update_view(|v| v.gradient_overlay = false);
             return;
         }
         let delay = cx.background_executor().timer(OVERLAY_DELAY);
@@ -63,40 +87,19 @@ impl Viewport {
     }
 
     pub fn set_gradient_overlay(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.adjust.gradient_mask.is_some() && (self.gradient.overlay != visible || self.gradient.restore.is_some())
+        if self.adjust.gradient_mask.is_some()
+            && (self.view_state().gradient_overlay != visible || self.gradient.restore.is_some())
         {
             self.gradient.restore = None;
-            self.gradient.overlay = visible;
+            self.update_view(|v| v.gradient_overlay = visible);
             self.render_frame(cx);
             cx.notify();
-        }
-    }
-
-    /// The Adjustments panel follows edit mode, independent of red overlay visibility.
-    pub fn active_basic(&self) -> BasicAdjustments {
-        if self.editing_gradient() {
-            self.adjust.gradient_mask.unwrap().basic
-        } else {
-            self.levels.basic()
-        }
-    }
-
-    pub fn set_active_basic(&mut self, basic: BasicAdjustments, cx: &mut Context<Self>) {
-        if self.editing_gradient() {
-            let mut mask = self.adjust.gradient_mask.unwrap();
-            mask.basic = basic;
-            self.set_gradient_mask(Some(mask), cx);
-        } else {
-            self.set_levels(self.levels.with_basic(basic), cx);
         }
     }
 
     pub fn set_gradient_mask(&mut self, mask: Option<GradientMask>, cx: &mut Context<Self>) {
         if !self.has_image() {
             return;
-        }
-        if mask.is_none() {
-            self.gradient = Editor::default();
         }
         self.set_adjustments(Adjustments { gradient_mask: mask, ..self.adjust }, cx);
     }
@@ -121,7 +124,7 @@ impl Viewport {
         })
     }
 
-    pub(super) fn press_gradient(&mut self, position: Point<Pixels>) {
+    pub(super) fn press_gradient(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(handles) = self.handles() else { return };
         let distance = |p: &Point<Pixels>| (p.x - position.x).as_f32().hypot((p.y - position.y).as_f32());
         self.gradient.drag = handles
@@ -133,11 +136,25 @@ impl Viewport {
             .or_else(|| {
                 self.photo_point(position).filter(|p| p.iter().all(|v| (0.0..=1.).contains(v))).map(Drag::Draw)
             });
+        if self.gradient.drag.is_some() {
+            if self
+                .desktop_transition(cx, |s| {
+                    s.begin_active(DESKTOP, s.snapshot(DESKTOP).revision, Tool::Gradient, Target::Gradient)
+                })
+                .is_err()
+            {
+                self.gradient.drag = None;
+            } else {
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn move_gradient(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
-            self.gradient.drag = None;
+            if self.gradient.drag.is_some() {
+                self.cancel_edit(cx);
+            }
             return;
         }
         let (Some(drag), Some(mut mask), Some(p), Some(size)) =
@@ -188,7 +205,7 @@ impl Viewport {
                 }
             }
         }
-        self.set_gradient_mask(Some(mask), cx);
+        self.update_edit(Tool::Gradient, Update::Gradient(MaskEdit::Shape(mask.shape)), cx);
     }
 
     pub(super) fn end_gradient_drag(&mut self) {

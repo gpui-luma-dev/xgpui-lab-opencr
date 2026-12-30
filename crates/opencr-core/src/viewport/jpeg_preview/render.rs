@@ -23,17 +23,26 @@ pub(super) fn warning(gray: u8, clipping: bool) -> Option<[u8; 4]> {
 }
 
 impl Request {
-    pub(super) fn render(
+    pub(super) fn render(self, bgra: &[u8], size: [u32; 2], cache: &mut Option<Tones>, mips: &Mips) -> RgbaImage {
+        self.raster(bgra, size, cache, mips, false)
+    }
+
+    pub(in crate::viewport) fn raster(
         self,
         bgra: &[u8],
         [width, height]: [u32; 2],
         cache: &mut Option<Tones>,
         mips: &Mips,
+        full: bool,
     ) -> RgbaImage {
-        let adjusted = self.mask.is_some() || self.levels != Levels::default();
-        let [w, h] = preview_size(self.extent, self.needs_tones());
+        let adjusted = full || self.mask.is_some() || self.levels != Levels::default();
+        let [w, h] = if full {
+            self.extent
+        } else {
+            preview_size(self.extent, self.needs_tones())
+        };
         let mut pixels = RgbaImage::new(w, h);
-        if self.needs_tones() {
+        if full || self.needs_tones() {
             let tones = cache.get_or_insert_with(|| {
                 Tones::sample(bgra, [width, height], self.camera, self.extent, [w, h], self.grayscale)
             });

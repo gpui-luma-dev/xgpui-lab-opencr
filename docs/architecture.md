@@ -1,6 +1,6 @@
 # State-driven image editor architecture
 
-**Status — Proposed.** BW Lab is the first planned desktop client of a shared image editor core. The editor can also run headlessly, execute scripts and accept remote commands. The examples describe the proposed API.
+**Status — Partially implemented.** BW Lab, Rust scripts and in-process remote clients share the editor session for basic adjustments. See [the working client API](#running-the-rust-clients) for a runnable example. The Python and JSON examples below illustrate possible bindings.
 
 **Decision.** Give each open image document one session that serializes changes to its state. Desktop controls, tools, scripts and remote clients use the same commands and queries. Each transition finishes quickly and describes any work to run afterward. Workers return results to the session for a decision.
 
@@ -41,6 +41,14 @@ Represent mutually exclusive states as enum variants carrying the data valid in 
 | Work request | `Pending → Ready`, `Failed`, `Cancelled` or `Superseded` | A terminal request never changes outcome. A new request can coexist with a previous result |
 
 For example, Undo requires a ready session, an idle transaction, a preceding history entry and permission to edit. A running export changes none of those conditions. A drag changes one, so it disables Undo until the draft is resolved.
+
+### Replacing and closing a document
+
+BW Lab prepares the requested photo in the background while keeping the current editor usable. Only the latest open request can install a photo. A failed replacement leaves the current photo, filename, history and client connections intact. RAW preparation uses a separate GPU pipeline so a failed load cannot overwrite the displayed image. This temporarily requires resources for both photos.
+
+The trusted embedding calls `Host::close(ClosePolicy::IfClean)`. An active draft returns `EditInProgress`. A modified document or a pending save of another history node returns `UnsavedChanges`. Undo can restore the saved node while a pending save could still move the save point. Either rejection leaves the session ready. Exports and saves of the current node can finish during shutdown. BW Lab offers Cancel and Discard for replacement, window close and Quit. It rechecks the request, revision and draft before using `ClosePolicy::Discard`. To preserve changes, cancel the close. BW Lab has no file writer yet.
+
+Snapshots and document events expose `Lifecycle`. Closing cancels drafts, previews, histograms and computed edits. Revision and idle waits end with `Disconnected`. New commands are rejected. Keep the host alive, advance deadlines and deliver worker updates while accepted saves and exports finish. Their waiters receive the actual outcome or time out independently. The final file completion moves the session to `Closed`. With no files pending, close returns `Closed` immediately. Repeated close requests are safe.
 
 ### What a snapshot means
 
@@ -121,6 +129,10 @@ Separate the **active tool**, the **target** and the **owner of an interaction**
 | Target removed by an edit or history traversal | Reconcile every affected context in the same transition | Clear invalid selections and return incompatible tools to an idle state |
 | Hide a panel or change layout | Change presentation and optional work demand only | Preserve the active tool, target and document |
 
+Read `Snapshot::active_tool` for the idle choice and `Snapshot::input_route` for the current recipient. `Action::Activate(Some(tool))` switches tools, and `Activate(None)` returns to navigation. Selection stays independent. `BeginActive` checks the expected tool and its resolved target, which is the selection for basic adjustments, the photo for Levels and the gradient for mask tools. Explicit slider and Levels drafts temporarily take input without replacing the idle choice. Use `Suspend` and `Resume` with the transaction ID. The draft lease still applies. Tool changes are visible through the owner's document subscription and leave history unchanged.
+
+In BW Lab, hold Space during a gradient, adjustment slider, mask slider or Levels drag to pan the photo. The session keeps the draft and its writer. Release Space to resume the same interaction after checking its owner, transaction and target. Releasing the mouse first commits the last edit value once. Escape, capture loss, window deactivation or owner disconnect discards the draft. The camera position stays in the desktop view and does not enter document history. Outside a drag, Space retains its normal control binding.
+
 Only one tool owns direct input in a context at a time. Inspectors and background services can continue observing. A command with an explicit target can operate independently of selection, subject to the same transaction rules. Timers carry a context and generation so an expired timer cannot change a later interaction.
 
 ## 4. Transactions and history
@@ -193,6 +205,47 @@ Expose the same image editor API to every adapter. Desktop actions, scripts and 
 | `observe` | Atomically return a snapshot and a filtered subscription beginning after its sequence |
 | `wait` | Await an operation, exact result or state predicate with a deadline |
 
+### Running the Rust clients
+
+Run the [headless example](../crates/opencr-core/examples/editor_clients.rs) from the workspace root.
+
+```sh
+cargo run --locked -p opencr-core --example editor_clients
+```
+
+The script commits brightness, contrast, a Levels adjustment and a radial mask with local exposure in one batch. A second client waits for that revision, sends Undo, disconnects and retries the same request after reconnecting. A one-pixel worker then publishes a preview and the client reads the exact result. Both clients use [the Rust API](../crates/opencr-core/src/editor/clients.rs). The example opens no window or network listener.
+
+- **Host.** Create one `Host` per document or use `Viewport::with_editor` for the open photo. The embedding authenticates a stable `ClientId` before calling `connect`. A connection grants document reads and its own context. Grant edits and destination handles separately. Give scripts only a scoped `Client`.
+- **Views.** Each context owns one view. Read `client.query().view_state`, adjust the copy with `fit`, `pan` or `zoom_at` and submit `Action::SetView(view)`. Extent, drag deltas and zoom anchors use physical pixels. The anchor is relative to the viewport center. Camera centers use image pixels. Clients can also set comparison, zones, clipping, overlays and display options. BW Lab keeps window layout, fit insets, centered input policy and widget handles in its adapter.
+- **View revisions.** Even a read-only client can change its own view while another client edits. A change checks the base view revision independently of document revision and returns `StaleView` on a conflict. Query again before updating. `Filter::View` coalesces updates for the owner. Reconnecting with the same identity restores a retained view. Undo, Redo and save points track only document state.
+- **Commands.** Use `describe` for the permitted commands and `can_execute` for current availability. Scripts use `run`. Adapters use `query().command(id, action)` and `execute`. Increase IDs within each client context. On a lost reply, resend the original envelope unchanged. The host keeps up to 64 replies per retained context. After `RetryExpired`, query state before choosing a new command.
+- **Retention.** Disconnect drops grants, subscriptions, waits, drafts, tool and target. The host keeps views and replies for the 64 most recently disconnected clients. Owners of pending saves or exports enter that queue when their last file operation settles. The background work limit bounds these additional owners to 62. Reconnecting after eviction creates a fresh context. Version 2 envelopes carry the context from `View::command` so old requests return `RetryExpired` even if document revisions match. Authentication still comes from the connection.
+- **Events.** `observe` returns a view and subscription together. Poll for changes, query the current values and unsubscribe when done. Each stream holds 16 events and combines consecutive progress or draft updates. On `ResyncRequired`, observe again. Subscriptions belong to the connection.
+- **Time and work.** Release the client borrow before receiving a `wait` result. Headless hosts call `advance_to` with monotonic elapsed time before each input and wake at `next_deadline` even if no input arrives. BW Lab schedules its own timer. Renew a remote draft within 30 seconds. Disconnect or expiry releases its writer.
+- **Worker availability.** The default host and BW Lab omit `basic.compute`, `document.save` and `document.export` from discovery. Authorized requests return `Error::WorkerUnavailable` until the embedding calls `Host::register_worker` for that command. BW Lab registers preview and histogram workers when it installs a photo.
+- **Dispatch.** Consume each registered worker’s bounded queue outside the transition. Each accepted client command sends one pinned `Job` already marked running. Return progress and completion through `Host::transition`. Obtain `begin_write` approval before publishing a file. Drain accepted work when shutting down. Closing the receiver disables new requests. A full queue returns `QueueFull`, and a close during handoff yields a terminal dispatch failure. Retrying an accepted envelope returns the original receipt without dispatching again.
+
+### Requesting an exact preview or histogram
+
+A client with read access can request its own output. Use `client.availability(Output::Preview)` or `Output::Histogram` to compare the current version, the last request and its status, and the last retained result. `fresh()` checks the document revision, the client’s view revision and its private draft ID and update number. A previous frame can remain readable while a replacement runs. Queries and waits never schedule work.
+
+1. For a preview, set a nonempty physical extent and camera with `Action::SetView`. BW Lab returns a clean sRGB RGBA image at that extent, up to 4,194,304 pixels. The camera and Original setting apply. Desktop overlays, clipping warnings and comparison dividers are excluded. The histogram covers the photo and uses the same Levels remapping as the desktop plot.
+2. Capture `let version = client.query().version(Output::Preview);` and send `Action::RequestResult(version)` through the script or remote interface. Discovery advertises `result.preview` and `result.histogram` when their workers are available. Each receipt carries a result key that includes the operation ID. Replaying a command returns the same key.
+3. Register `client.wait(WaitFor::Result(key), timeout)` and release the client borrow before receiving. A result already published is immediately available. Check the returned outcome for failure or cancellation. A superseded request returns `Error::Superseded`, even if the replacement has identical inputs. A timeout leaves the work running.
+4. Read the immutable pixels or bins with `client.read_result(key)`. For ongoing changes, `Filter::Result(output)` returns availability with the initial observation and coalesces notifications. Query again after each notification. The host retains one output per client and kind, up to eight across the session and within the operation retention window. Eviction requires a fresh query. Ending a draft removes its outputs. Disconnect and close release retained data.
+
+Headless hosts register `Worker::Preview` or `Worker::Histogram`. Compute from the pinned job input and publish `ResultData` through `host.transition(|s| s.publish(job.attempt, data))`. The session validates the attempt, output kind and pixel dimensions before exposing the result and waking waiters. Report a failed job with `Completion::Failed`. BW Lab uses one worker per output kind and keeps the desktop’s interactive rendering slots separate.
+
+### Editing Levels and masks from Rust
+
+Use `Action::Levels(LevelEdit::Move(handle, value))` for a normalized position from 0 to 1. The curve enforces the same spacing and ordering as a desktop drag. `LevelEdit::Reset` resets only the handles. Levels always apply to the photo.
+
+Use `Action::Mask(MaskEdit::Create(shape))` for a linear or radial mask. `Shape` changes the geometry while keeping local adjustments. `Exposure` accepts −5 to +5 EV and `Inverted` takes a boolean. Radial masks also support `Rotation` in degrees from −180 to +180 and `Feather` from 0 to 1. `Remove` clears the mask and returns affected clients to the photo. Creating a mask leaves selection unchanged. Select `Target::Gradient` explicitly to route basic adjustments to it.
+
+Whole masks submitted through `Session::replace_mask` and `Update::Mask` follow the same geometry, exposure and local adjustment limits as individual edits. Invalid masks leave history and the current draft unchanged.
+
+For one undo step, mix `Edit::Levels` and `Edit::Mask` with basic edits in `Action::Batch`. The batch target must match the client's current selection. For a live preview, start `BeginLevels` or `BeginMask` and pass the returned transaction ID to `UpdateLevels` or `UpdateMask`. Mask drafts require an existing mask. Create and remove masks outside the draft. The usual `Renew`, `Commit` and `Cancel` commands apply to both tools.
+
 ### A script without a window
 
 This pseudocode straightens and crops an image as one undoable edit, then exports the committed result. The script works directly on the document without activating the desktop crop tool.
@@ -223,7 +276,8 @@ An illustrative request for a session at revision 42 uses a versioned envelope. 
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "context_id": "ctx-9",
   "command_id": "c-103",
   "session_id": "s-8",
   "expected_revision": 42,
@@ -244,8 +298,8 @@ An illustrative request for a session at revision 42 uses a versioned envelope. 
 ```
 
 - **Authority.** The host grants access to sessions, contexts, commands and resources. Check permissions for reads, events and writes. Use authorized handles for external resources. An identifier alone grants no access.
-- **Retries.** Within the advertised retry window, look up a command by client, session and command ID after checking access and before checking the live revision. The same payload returns its original receipt or operation ID. Different arguments under that ID fail. A lost reply cannot cause a second Undo. After expiry, inspect state before submitting a new command.
-- **Disconnects.** Prefer bounded batches for scripts. Interactive remote drafts require a renewable lease. Disconnect or lease expiry cancels the draft and releases the writer. Accepted saves and exports remain queryable by their owner after reconnect.
+- **Retries.** Within the advertised retry window, look up a command by client, session, context and command ID after checking access and before checking the live revision. The same payload returns its original receipt or operation ID. Different arguments under that ID fail. A lost reply cannot cause a second Undo. After expiry, inspect state before submitting a new command.
+- **Disconnects.** Prefer bounded batches for scripts. Interactive remote drafts require a renewable lease. Disconnect or lease expiry cancels the draft and releases the writer. Accepted saves and exports continue across disconnect. Reconnect while the context and operation are retained to query their outcomes.
 
 ### Waiting and event delivery
 

@@ -64,7 +64,7 @@ impl Workspace {
             .whitespace_nowrap()
             .text_ellipsis()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(if id == PanelId::Adjustments && self.viewport.read(cx).editing_gradient() {
+            .child(if id == PanelId::Adjustments && self.viewport.read(cx).targets_gradient() {
                 "Mask adjustments".into()
             } else {
                 id.title()

@@ -123,6 +123,7 @@ impl DarkroomStudio {
         window.focus(&focus_scope, cx);
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
         let viewport = cx.new(|_| Viewport::new(look.clone()));
+        Viewport::observe_document(&viewport, window, cx);
         let vector = cx.new(|cx| VectorView::new(&look, viewport.clone(), cx));
         let spatial = cx.new(|cx| SpatialView::new(&look, viewport.clone(), cx));
         let graph = cx.new(|cx| NodeGraphView::new(&look, viewport.clone(), cx));

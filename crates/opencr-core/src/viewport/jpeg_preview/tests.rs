@@ -36,10 +36,10 @@ fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
     let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
     app.update(|cx| {
         view.update(cx, |v, cx| {
-            v.extent = [32, 32];
+            v.update_view(|view| view.extent = [32, 32]);
             let pixels = RgbaImage::from_pixel(32, 32, Rgba([128, 128, 128, 255]));
             let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-            v.install(Photo::Jpeg(Jpeg { image, size: [32, 32] }), cx).unwrap();
+            v.install(Photo::Jpeg(Jpeg { image, size: [32, 32] }), cx);
             let mut levels = Levels::default();
             levels.move_to(crate::engine::levels::Handle::Black, 0.4);
             v.set_levels(levels, cx);
@@ -51,17 +51,17 @@ fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
             assert!(v.jpeg_preview.frame.is_some());
             let bounds = gpui::Bounds::new(Default::default(), gpui::size(gpui::px(32.), gpui::px(32.)));
             v.scale = 1.;
-            v.camera.zoom *= 1.02;
+            v.update_view(|view| view.camera.zoom *= 1.02);
             v.render_frame(cx);
             let (target, _) = v.jpeg_overlay(bounds).expect("zoom exposed the neutral image");
             assert_eq!(target.center(), bounds.center());
             assert_eq!(target.size.width, gpui::px(32. * 1.02));
-            v.camera.zoom /= 2.;
+            v.update_view(|view| view.camera.zoom /= 2.);
             v.render_frame(cx);
             let (target, _) = v.jpeg_overlay(bounds).unwrap();
             assert_eq!(target.size.width, gpui::px(32. * 0.51));
             let cover = v.jpeg_preview.overview().unwrap();
-            assert_eq!(cover.as_bytes(0).unwrap()[0], v.levels.table()[128]);
+            assert_eq!(cover.as_bytes(0).unwrap()[0], v.levels().table()[128]);
         })
     });
     app.run_until_parked();
@@ -255,21 +255,22 @@ fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
 fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
     use gpui::AppContext;
     use crate::{
-        engine::{gradient::GradientMask, levels::BasicAdjustments},
+        engine::gradient::GradientMask,
+        editor::{Edit, Field},
         viewport::{Photo, jpeg::Jpeg},
     };
     let app = gpui::TestAppContext::single();
     let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
     app.update(|cx| {
         view.update(cx, |v, cx| {
-            v.extent = [8, 8];
+            v.update_view(|view| view.extent = [8, 8]);
             let pixels = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
             let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
-            v.camera = Camera { center: [4., 4.], zoom: 1. };
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx);
+            v.update_view(|view| view.camera = Camera { center: [4., 4.], zoom: 1. });
             v.set_gradient_mask(Some(GradientMask::default()), cx);
             v.edit_gradient(true, cx);
-            v.set_active_basic(BasicAdjustments { brightness: 50, ..Default::default() }, cx);
+            v.edit_basic(Edit::Set(Field::Brightness, 50), cx);
             v.edit_gradient(false, cx);
         })
     });
@@ -287,5 +288,83 @@ fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
             counts[p[0] as usize] += 1;
         }
         assert_eq!(v.histogram().unwrap().channels[3], counts);
+    });
+}
+
+#[test]
+fn cancellation_immediately_removes_rendered_draft_and_rejects_its_late_replacement() {
+    use crate::editor::{Edit, Field, Tool, Update, operations::Status};
+    use crate::viewport::{Photo, jpeg::Jpeg};
+    use gpui::AppContext;
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    let tool = Tool::Basic(Field::Brightness);
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.update_view(|view| view.extent = [8, 8]);
+            let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
+            let image = Arc::new(RenderImage::new([frame]));
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx);
+            v.edit_basic(Edit::Set(Field::Brightness, 10), cx);
+            v.begin_edit(tool, cx);
+            v.update_edit(tool, Update::Value(40), cx);
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 40);
+            v.update_edit(tool, Update::Value(80), cx);
+            let late = v.preview_operation().unwrap();
+            assert_eq!(late.status, Status::Running);
+            v.cancel_edit(cx);
+            assert!(v.jpeg_preview.frame.is_none(), "a cancelled draft remained on screen");
+            assert_eq!(v.editor.session().operation(late.id).unwrap().status, Status::Finished(Outcome::Superseded));
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        let v = view.read(cx);
+        let op = v.preview_operation().unwrap();
+        assert_eq!(op.input.draft, None);
+        assert_eq!(op.status, Status::Finished(Outcome::Succeeded { revision: 1 }));
+        assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 10);
+    });
+}
+
+#[test]
+fn edit_and_undo_in_one_client_visit_replace_the_superseded_preview() {
+    use crate::editor::{
+        Direction, Edit, Field, Target,
+        operations::Status,
+        clients::{Action, ClientId, Grants},
+    };
+    use crate::viewport::{Photo, jpeg::Jpeg};
+    use gpui::AppContext;
+    let app = gpui::TestAppContext::single();
+    let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
+    app.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.update_view(|view| view.extent = [8, 8]);
+            let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
+            v.install(Photo::Jpeg(Jpeg { image: Arc::new(RenderImage::new([frame])), size: [8, 8] }), cx);
+            v.edit_basic(Edit::Set(Field::Brightness, 10), cx);
+            assert!(v.jpeg_preview.task.is_some());
+            v.with_editor(cx, |h| {
+                let key = h.connect(ClientId(1), Grants { edit: true, ..Default::default() });
+                let mut c = h.client(key).unwrap();
+                c.run(Action::Batch { target: Target::Photo, edits: vec![Edit::Set(Field::Brightness, 20)] })
+                    .unwrap();
+                c.run(Action::History(Direction::Undo)).unwrap();
+            })
+            .unwrap();
+        })
+    });
+    app.run_until_parked();
+    app.update(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.levels().basic().brightness, 10);
+        assert_eq!(v.preview_operation().unwrap().status, Status::Finished(Outcome::Succeeded { revision: 3 }));
+        assert_eq!(v.jpeg_preview.frame.as_ref().unwrap().request.levels.basic().brightness, 10);
     });
 }
