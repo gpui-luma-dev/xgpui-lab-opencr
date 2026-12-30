@@ -374,17 +374,21 @@ impl Session {
         Ok(())
     }
 
-    pub fn begin(&mut self, owner: ContextId, revision: u64, tool: Tool) -> Result<TransactionId, Rejection> {
-        let state = self.snapshot(owner);
-        state.writable(revision)?;
+    fn tool_target(&self, owner: ContextId, tool: Tool) -> Result<Target, Rejection> {
         let target = match tool {
-            Tool::Basic(_) => state.target,
+            Tool::Basic(_) => self.snapshot(owner).target,
             Tool::Levels => Target::Photo,
             Tool::MaskSlider | Tool::Gradient => Target::Gradient,
         };
         if target == Target::Gradient && self.document.mask.is_none() {
             return Err(Rejection::MissingGradient);
         }
+        Ok(target)
+    }
+
+    pub fn begin(&mut self, owner: ContextId, revision: u64, tool: Tool) -> Result<TransactionId, Rejection> {
+        self.snapshot(owner).writable(revision)?;
+        let target = self.tool_target(owner, tool)?;
         self.next_transaction += 1;
         let id = TransactionId(self.next_transaction);
         self.draft = Some(Draft { id, owner, target, tool, suspended: false, updates: 0, document: self.document });
@@ -396,7 +400,12 @@ impl Session {
     }
 
     pub fn suspend(&mut self, owner: ContextId, id: TransactionId, suspended: bool) -> Result<(), Rejection> {
-        // The exclusive writer prevents removal or replacement of the captured target.
+        if !suspended {
+            let draft = *self.owned(owner, id)?;
+            if self.tool_target(owner, draft.tool)? != draft.target {
+                return Err(Rejection::TargetChanged);
+            }
+        }
         self.owned(owner, id)?.suspended = suspended;
         Ok(())
     }

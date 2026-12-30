@@ -121,6 +121,8 @@ Separate the **active tool**, the **target** and the **owner of an interaction**
 | Target removed by an edit or history traversal | Reconcile every affected context in the same transition | Clear invalid selections and return incompatible tools to an idle state |
 | Hide a panel or change layout | Change presentation and optional work demand only | Preserve the active tool, target and document |
 
+In BW Lab, hold Space during a gradient, adjustment slider, mask slider or Levels drag to pan the photo. The session keeps the draft and its writer. Release Space to resume the same interaction after checking its owner, transaction and target. Releasing the mouse first commits the last edit value once. Escape, capture loss, window deactivation or owner disconnect discards the draft. The camera position stays in the desktop view and does not enter document history. Outside a drag, Space retains its normal control binding.
+
 Only one tool owns direct input in a context at a time. Inspectors and background services can continue observing. A command with an explicit target can operate independently of selection, subject to the same transaction rules. Timers carry a context and generation so an expired timer cannot change a later interaction.
 
 ## 4. Transactions and history

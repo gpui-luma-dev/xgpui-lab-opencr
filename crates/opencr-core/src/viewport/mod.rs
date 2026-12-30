@@ -108,6 +108,7 @@ pub struct Viewport {
     bounds: Bounds<Pixels>,
     scale: f32,
     drag: Option<Point<Pixels>>,
+    temporary_pan: Option<editing::TemporaryPan>,
     task: Option<Task<()>>,
 }
 
@@ -150,6 +151,7 @@ impl Viewport {
             bounds: Bounds::default(),
             scale: 1.0,
             drag: None,
+            temporary_pan: None,
             task: None,
         }
     }
@@ -410,7 +412,7 @@ impl Viewport {
         adjust
     }
 
-    /// Keep the image centered in the fit area at every zoom level and disable manual panning.
+    /// Center normal zoom and disable ordinary drag panning. A suspended edit can still pan.
     pub fn with_locked_center(mut self) -> Self {
         self.center_locked = true;
         self
@@ -603,6 +605,8 @@ impl Viewport {
         self.jpeg_preview.reset_source(cx);
         self.gradient = Default::default();
         self.jpeg = jpeg;
+        self.temporary_pan = None;
+        self.drag = None;
         self.editor_timer = None;
         self.editor_origin = None;
         let previous = self.view_state();
@@ -725,7 +729,7 @@ impl Viewport {
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(16.0));
         // Keep the photo fixed under the crop and gradient handles.
-        if self.image.is_none() || self.cropping.is_some() || self.editing_gradient() {
+        if self.image.is_none() || self.cropping.is_some() || self.editing_gradient() || self.temporary_pan.is_some() {
             return;
         }
         let factor = (delta.y.as_f32() * 0.004).exp();
@@ -780,8 +784,12 @@ impl Viewport {
             self.drag = None;
             return;
         }
-        let delta = point(event.position.x - last.x, event.position.y - last.y);
         self.drag = Some(event.position);
+        self.pan_between(last, event.position, cx);
+    }
+
+    fn pan_between(&mut self, last: Point<Pixels>, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let delta = position - last;
         let delta = [delta.x.as_f32() * self.scale, delta.y.as_f32() * self.scale];
         self.update_view(|v| v.pan(delta));
         self.render_frame(cx);
@@ -816,6 +824,7 @@ impl Render for Viewport {
             .relative()
             .when(!self.view_state().clear_surround, |viewport| viewport.bg(chrome.content_background))
             .when(self.picking || self.editing_gradient(), |viewport| viewport.cursor(CursorStyle::Crosshair))
+            .when(self.temporary_pan.is_some(), |viewport| viewport.cursor(CursorStyle::ClosedHand))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,

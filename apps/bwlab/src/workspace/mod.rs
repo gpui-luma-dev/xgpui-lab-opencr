@@ -22,11 +22,12 @@ use gpui::{
 use opencr_core::theme::LookExt;
 use xgpui_luma::theme::LumaChrome;
 use opencr_core::{
-    editor::{Direction, Tool, Update},
+    editor::{Direction, Tool, TransactionId, Update},
     tools::{LevelsEditor, ZoneSystem},
     viewport::Viewport,
 };
 use xgpui_luma::focus::LumaFocusScopeExt;
+use xgpui_luma::key_handling::ActivateControl;
 use xgpui_luma::theme::{LumaThemeSyncExt, ThemeMode};
 use xgpui_luma_look_radix::Look;
 
@@ -98,7 +99,7 @@ pub(crate) struct Workspace {
     layout: Layout,
     hosts: [hosts::Host; 3],
     dragging_panel: Option<PanelId>,
-    cancelled_slider: bool,
+    slider_drag: Option<TransactionId>,
     /// The work area under the top bar, as last drawn.
     area: [f32; 2],
     /// Where the last pressed panel header or toolbar grip was held.
@@ -188,7 +189,7 @@ impl Workspace {
             controls,
             hosts: [Some(Side::Left), Some(Side::Right), None].map(|side| hosts::Host::new(side, &layout, cx)),
             dragging_panel: None,
-            cancelled_slider: false,
+            slider_drag: None,
             layout,
             area: [WINDOW_SIZE[0], WINDOW_SIZE[1] - TOP_BAR],
             grab: Point::default(),
@@ -377,15 +378,28 @@ impl Workspace {
                         && event.button == gpui::MouseButton::Left
                         && let Some(d) = viewport.read(cx).editor_snapshot().draft
                     {
-                        viewport.update(cx, |v, cx| v.finish_edit(d.tool, cx));
+                        viewport.update(cx, |v, cx| {
+                            v.end_temporary_pan(cx);
+                            v.finish_edit(d.tool, cx);
+                        });
                     }
                 });
                 window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-                    // A move without the pressed button means the release was lost.
-                    if phase.capture()
-                        && event.pressed_button != Some(gpui::MouseButton::Left)
-                        && owner.read(cx).viewport.read(cx).editor_snapshot().draft.is_some()
-                    {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let viewport = &owner.read(cx).viewport;
+                    let Some(draft) = viewport.read(cx).editor_snapshot().draft else {
+                        return;
+                    };
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        if draft.suspended
+                            && viewport.clone().update(cx, |v, cx| v.move_temporary_pan(event.position, cx))
+                        {
+                            cx.stop_propagation();
+                        }
+                    } else {
+                        // A move without the pressed button means the release was lost.
                         owner.update(cx, |this, cx| {
                             if this.cancel_edit(cx) {
                                 cx.stop_active_drag(window);
@@ -399,16 +413,7 @@ impl Workspace {
     }
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        self.viewport.update(cx, |v, cx| {
-            let Some(draft) = v.editor_snapshot().draft else {
-                return false;
-            };
-            if !v.cancel_edit(cx) {
-                return false;
-            }
-            self.cancelled_slider = matches!(draft.tool, Tool::Basic(_) | Tool::MaskSlider);
-            true
-        })
+        self.viewport.update(cx, |v, cx| v.cancel_edit(cx))
     }
 
     fn slider_event(
@@ -420,11 +425,14 @@ impl Workspace {
     ) {
         use xgpui_luma::controls::slider::SliderEvent;
         self.viewport.update(cx, |v, cx| {
-            if self.cancelled_slider {
-                // Luma may continue sending pointer updates until release after Escape.
-                if matches!(event, SliderEvent::Commit { .. }) {
-                    self.cancelled_slider = false;
-                }
+            // A captured control may keep sending events after Escape or
+            // disconnect. A late value cannot start a second transaction.
+            let draft = v.editor_snapshot().draft;
+            let stale = self.slider_drag.is_some_and(|id| draft.is_none_or(|d| d.id != id));
+            if matches!(event, SliderEvent::Commit { .. } | SliderEvent::DragEnded { .. }) {
+                self.slider_drag = None;
+            }
+            if stale {
                 cx.notify();
                 return;
             }
@@ -439,7 +447,12 @@ impl Workspace {
                         v.update_edit(tool, value, cx);
                     }
                 }
-                SliderEvent::DragStarted { .. } if v.editor_snapshot().draft.is_none() => v.begin_edit(tool, cx),
+                SliderEvent::DragStarted { .. } => {
+                    if draft.is_none() {
+                        v.begin_edit(tool, cx);
+                    }
+                    self.slider_drag = v.editor_snapshot().draft.filter(|d| d.tool == tool).map(|d| d.id);
+                }
                 SliderEvent::Commit { .. } => v.finish_edit(tool, cx),
                 SliderEvent::DragEnded { .. } if v.editor_snapshot().draft.is_some_and(|d| d.tool == tool) => {
                     // DragEnded without a preceding Commit means the control lost capture.
@@ -543,12 +556,34 @@ impl Render for Workspace {
         let root = div()
             .luma_focus_scope(&self.focus_scope)
             .on_action(cx.listener(|this, _: &opencr_core::Open, _, cx| this.open_file(cx)))
+            // Focused Luma buttons bind Space to ActivateControl. Only claim it
+            // while a desktop interaction owns the pointer.
+            .capture_action(cx.listener(|this, action: &ActivateControl, window, cx| {
+                if action.key.as_ref() == "space"
+                    && this.viewport.update(cx, |v, cx| v.begin_temporary_pan(window.mouse_position(), cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "space"
+                    && event.keystroke.modifiers == gpui::Modifiers::default()
+                    && this.viewport.update(cx, |v, cx| v.begin_temporary_pan(window.mouse_position(), cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" && this.viewport.update(cx, |v, cx| v.end_temporary_pan(cx)) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::toggle_surround))
             .on_action(cx.listener(Self::toggle_full_screen))
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 if event.button == gpui::MouseButton::Left {
                     this.cancel_edit(cx);
-                    this.cancelled_slider = false;
+                    this.slider_drag = None;
                 }
             }))
             .child(self.edit_capture(cx))

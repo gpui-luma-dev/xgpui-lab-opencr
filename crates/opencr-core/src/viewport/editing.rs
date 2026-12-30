@@ -1,12 +1,56 @@
 //! Desktop adapter. Project drafts and history into the same rendering paths as single edits.
 use super::*;
-use crate::editor::{ContextId, Direction, Document, Edit, Snapshot, Tool, Update};
+use crate::editor::{ContextId, Direction, Document, Draft, Edit, Snapshot, Tool, TransactionId, Update};
 use crate::engine::levels::BasicAdjustments;
 use crate::editor::operations::{Operation, OperationId, Outcome, Status};
 
 pub(super) const DESKTOP: ContextId = ContextId(0);
 
+/// Only pointer capture lives here. The session keeps the suspended draft.
+pub(super) struct TemporaryPan {
+    transaction: TransactionId,
+    last: Point<Pixels>,
+}
+
 impl Viewport {
+    pub fn begin_temporary_pan(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.temporary_pan.is_some() {
+            return true;
+        }
+        let Some(draft) = self.editor_snapshot().draft.filter(|d| d.owner == DESKTOP && !d.suspended) else {
+            return false;
+        };
+        if self.editor.transition(|s| s.suspend(DESKTOP, draft.id, true)).is_err() {
+            return false;
+        }
+        self.temporary_pan = Some(TemporaryPan { transaction: draft.id, last: at });
+        cx.notify();
+        true
+    }
+
+    pub fn move_temporary_pan(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(pan) = &mut self.temporary_pan else {
+            return false;
+        };
+        let last = std::mem::replace(&mut pan.last, position);
+        self.pan_between(last, position, cx);
+        true
+    }
+
+    pub fn end_temporary_pan(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pan) = self.temporary_pan.take() else {
+            return false;
+        };
+        // Never resume or cancel a replacement interaction on a delayed key release.
+        if self.editor_snapshot().draft.is_some_and(|d| d.owner == DESKTOP && d.id == pan.transaction)
+            && self.editor.transition(|s| s.suspend(DESKTOP, pan.transaction, false)).is_err()
+        {
+            self.cancel_edit(cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// Trusted embedding boundary for the current photo. Give the caller of a
     /// script only Host::client's scoped handle. Never block here waiting for work.
     pub fn with_editor<R>(
@@ -24,7 +68,13 @@ impl Viewport {
         self.editor.advance_to(elapsed);
         let result = f(&mut self.editor);
         let after = self.editor_snapshot();
-        if before.committed != after.committed {
+        // A trusted owner disconnect can retire the desktop draft without
+        // changing committed values. Remove its projected pixels and capture.
+        if let Some(d) = before.draft.filter(|d| d.owner == DESKTOP)
+            && after.draft.is_none_or(|next| next.id != d.id)
+        {
+            self.discard_draft_preview(d, cx);
+        } else if before.committed != after.committed {
             self.project_edit(before.committed, cx);
         } else if before != after {
             cx.notify();
@@ -173,11 +223,16 @@ impl Viewport {
         if self.editor.transition(|s| s.cancel(DESKTOP, d.id)).is_err() {
             return false;
         }
+        self.discard_draft_preview(d, cx);
+        true
+    }
+
+    fn discard_draft_preview(&mut self, d: Draft, cx: &mut Context<Self>) {
+        self.temporary_pan = None;
         self.end_gradient_drag();
         self.jpeg_preview.end_draft(d.id, None, cx);
         self.histogram.end_draft(d.id, None);
         self.project_edit(d.document, cx);
         self.renew_outputs(cx);
-        true
     }
 }
