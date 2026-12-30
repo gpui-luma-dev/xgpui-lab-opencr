@@ -2,8 +2,8 @@
 //! Host. Give scripts and authenticated adapters a scoped Client, never a Session.
 use super::view::ViewState;
 use super::{
-    Command, ContextId, Direction, Edit, Entry, Field, NodeId, Rejection, Session, Snapshot, Target, Tool,
-    TransactionId, Update, MAX_BATCH,
+    Lifecycle, ClosePolicy, Command, ContextId, Direction, Edit, Entry, Field, NodeId, Rejection, Session, Snapshot,
+    Target, Tool, TransactionId, Update, MAX_BATCH,
 };
 use super::operations::{self, Destination, Operation, OperationId, Work};
 use std::collections::{BTreeMap, VecDeque};
@@ -182,6 +182,10 @@ impl Host {
         self.workers.get(&kind).filter(|tx| !tx.is_closed()).ok_or(Error::WorkerUnavailable(kind))
     }
 
+    pub fn close(&mut self, policy: ClosePolicy) -> Result<Lifecycle, Rejection> {
+        self.transition(|s| s.close(policy))
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -255,6 +259,7 @@ impl Host {
         let context = command.map_or(ContextId(0), |(ctx, _)| ctx);
         let stamp = |s: &Session| {
             (
+                s.lifecycle,
                 s.revision,
                 s.saved,
                 s.draft,
@@ -265,6 +270,9 @@ impl Host {
         };
         let before = stamp(&self.session);
         let result = f(&mut self.session);
+        if self.session.lifecycle != Lifecycle::Ready {
+            self.lease = None;
+        }
         if before != stamp(&self.session) {
             self.sequence += 1;
             self.observers.publish(&self.session, self.sequence, command);

@@ -86,6 +86,7 @@ impl OpencrApp {
         // A window that cannot honor it falls back to sRGB; the status reports what applied.
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
         let viewport = cx.new(|_| Viewport::new(look.clone()));
+        Viewport::observe_document(&viewport, window, cx);
         let develop = cx.new(|cx| DevelopPanel::new(&look, viewport.clone(), cx));
         let panels = spawn_panels(&look, &destination, &viewport, &develop, cx);
         let (rail, rail_navigation) = spawn_rail(&look, cx);

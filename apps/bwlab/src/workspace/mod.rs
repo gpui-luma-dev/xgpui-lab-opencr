@@ -143,6 +143,11 @@ impl Workspace {
                 .with_monochrome_default()
                 .with_clipping_warnings()
         });
+        Viewport::observe_document(&viewport, window, cx);
+        let document = viewport.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            document.update(cx, |v, cx| v.request_window_close(window, cx)).unwrap_or(true)
+        });
         // The photo sits straight on the work surface: no surround, and no status badge floating on it.
         viewport.update(cx, |viewport, cx| {
             viewport.set_fit_insets(fit_insets(), cx);

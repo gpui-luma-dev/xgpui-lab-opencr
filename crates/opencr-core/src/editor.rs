@@ -70,6 +70,8 @@ pub enum Edit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
+    SessionNotReady,
+    UnsavedChanges,
     MissingGradient,
     GradientExists,
     NotRadial,
@@ -177,6 +179,7 @@ pub struct Entry {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snapshot {
+    pub lifecycle: Lifecycle,
     pub revision: u64,
     pub target: Target,
     pub committed: Document,
@@ -199,6 +202,7 @@ impl Snapshot {
     }
 
     fn writable(self, revision: u64) -> Result<(), Rejection> {
+        self.lifecycle.ensure_ready()?;
         if self.busy {
             return Err(Rejection::EditInProgress);
         }
@@ -241,8 +245,33 @@ struct Change {
 const MAX_HISTORY: usize = 256;
 const MAX_BATCH: usize = 256;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lifecycle {
+    #[default]
+    Ready,
+    Closing,
+    Closed,
+}
+
+impl Lifecycle {
+    fn ensure_ready(self) -> Result<(), Rejection> {
+        if self == Self::Ready {
+            Ok(())
+        } else {
+            Err(Rejection::SessionNotReady)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosePolicy {
+    IfClean,
+    Discard,
+}
+
 #[derive(Default)]
 pub struct Session {
+    lifecycle: Lifecycle,
     operations: operations::Operations,
     revision: u64,
     document: Document,
@@ -258,8 +287,39 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn lifecycle(&self) -> Lifecycle {
+        self.lifecycle
+    }
+
+    /// Only the embedding can authorize discarding changes. Accepted file jobs
+    /// retain their pinned inputs and finish before the session becomes closed.
+    pub fn close(&mut self, policy: ClosePolicy) -> Result<Lifecycle, Rejection> {
+        if self.lifecycle == Lifecycle::Ready {
+            if policy == ClosePolicy::IfClean {
+                if self.draft.is_some() {
+                    return Err(Rejection::EditInProgress);
+                }
+                if self.node != self.saved {
+                    return Err(Rejection::UnsavedChanges);
+                }
+            }
+            self.lifecycle = Lifecycle::Closing;
+            self.draft = None;
+            self.operations.begin_close();
+            self.finish_close();
+        }
+        Ok(self.lifecycle)
+    }
+
+    fn finish_close(&mut self) {
+        if self.lifecycle == Lifecycle::Closing && self.operations.drained() {
+            self.lifecycle = Lifecycle::Closed;
+        }
+    }
+
     pub fn snapshot(&self, context: ContextId) -> Snapshot {
         Snapshot {
+            lifecycle: self.lifecycle,
             revision: self.revision,
             target: self.targets.get(&context).copied().unwrap_or_default(),
             committed: self.document,
@@ -273,6 +333,7 @@ impl Session {
     }
 
     fn can_select(&self, context: ContextId, target: Target) -> Result<(), Rejection> {
+        self.lifecycle.ensure_ready()?;
         if self.draft.is_some_and(|d| d.owner == context) {
             return Err(Rejection::EditInProgress);
         }
@@ -338,7 +399,9 @@ impl Session {
 
     /// Supply the node captured when the save began, even if editing continued.
     pub fn mark_saved(&mut self, written: NodeId) {
-        self.saved = written;
+        if self.lifecycle != Lifecycle::Closed {
+            self.saved = written;
+        }
     }
 
     pub fn apply(&mut self, context: ContextId, command: Command) -> Result<Snapshot, Rejection> {
@@ -355,6 +418,7 @@ impl Session {
         context: ContextId,
         commands: impl ExactSizeIterator<Item = Command>,
     ) -> Result<Document, (usize, Rejection)> {
+        self.lifecycle.ensure_ready().map_err(|e| (0, e))?;
         if commands.len() > MAX_BATCH {
             return Err((MAX_BATCH, Rejection::BatchTooLarge));
         }
@@ -387,6 +451,7 @@ impl Session {
     }
 
     pub(crate) fn replace_levels(&mut self, owner: ContextId, levels: Levels) -> Result<(), Rejection> {
+        self.lifecycle.ensure_ready()?;
         if self.draft.is_some() {
             return Err(Rejection::EditInProgress);
         }
@@ -395,6 +460,7 @@ impl Session {
     }
 
     pub fn replace_mask(&mut self, owner: ContextId, mask: Option<GradientMask>) -> Result<(), Rejection> {
+        self.lifecycle.ensure_ready()?;
         if self.draft.is_some() {
             return Err(Rejection::EditInProgress);
         }
@@ -501,7 +567,9 @@ impl Session {
             self.draft = None;
         }
         self.operations.disconnect(owner);
-        self.targets.remove(&owner);
+        if self.lifecycle == Lifecycle::Ready {
+            self.targets.remove(&owner);
+        }
     }
 }
 

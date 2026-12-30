@@ -41,6 +41,7 @@ pub struct Observation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
+    pub lifecycle: Lifecycle,
     pub view_revision: Option<u64>,
     pub sequence: u64,
     pub revision: u64,
@@ -52,7 +53,14 @@ pub struct Event {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stamp {
     View(u64),
-    Document { revision: u64, modified: bool, target: Target, busy: bool, draft: Option<(TransactionId, u64, bool)> },
+    Document {
+        lifecycle: Lifecycle,
+        revision: u64,
+        modified: bool,
+        target: Target,
+        busy: bool,
+        draft: Option<(TransactionId, u64, bool)>,
+    },
     Operation(OperationId, Status, u8),
 }
 
@@ -63,6 +71,7 @@ impl Stamp {
             Filter::Document => {
                 let state = session.snapshot(owner);
                 Ok(Self::Document {
+                    lifecycle: state.lifecycle,
                     revision: state.revision,
                     modified: state.modified,
                     target: state.target,
@@ -94,6 +103,7 @@ impl Stream {
             return true;
         }
         let mut event = Event {
+            lifecycle: session.lifecycle,
             view_revision: None,
             sequence,
             revision: session.revision,
@@ -140,6 +150,7 @@ impl Pending {
         let revision = session.revision;
         let result = |outcome| Ok(WaitResult { sequence, revision, outcome });
         let answer = match self.condition {
+            WaitFor::Idle | WaitFor::Revision(_) if session.lifecycle != Lifecycle::Ready => Err(Error::Disconnected),
             WaitFor::Revision(r) if revision > r => Err(Error::Superseded),
             WaitFor::Revision(r) if revision == r => result(None),
             WaitFor::Idle if session.draft.is_none() => result(None),
@@ -206,6 +217,7 @@ impl Observers {
 impl Client<'_> {
     /// The snapshot and the subscription share one serialized boundary.
     pub fn observe(&mut self, filter: Filter) -> Result<Observation, Error> {
+        self.host.session.lifecycle.ensure_ready()?;
         let operation = match filter {
             Filter::Document | Filter::View => None,
             Filter::Operation(id) => Some(self.operation(id)?),

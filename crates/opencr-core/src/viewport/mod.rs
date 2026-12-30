@@ -19,13 +19,14 @@ use xgpui_luma_look_radix::Look;
 
 use crate::engine::{
     adjust::{Adjustments, WhiteBalance},
-    decode::{self, RawFrame},
+    decode,
     geometry::{Geometry, Handle, Orientation, Rect},
     gpu::{DemosaicMethod, Develop, Overlay, Probe, View},
     present::Presenter,
 };
 use crate::theme::LookExt;
 
+mod lifecycle;
 mod editing;
 mod gradient;
 mod compare;
@@ -57,7 +58,7 @@ pub enum ViewportEvent {
 }
 
 enum Photo {
-    Raw(Box<RawFrame>),
+    Raw(Box<Develop>, SharedString),
     Jpeg(jpeg::Jpeg),
 }
 
@@ -110,7 +111,7 @@ pub struct Viewport {
     scale: f32,
     drag: Option<Point<Pixels>>,
     temporary_pan: Option<editing::TemporaryPan>,
-    task: Option<Task<()>>,
+    opening: lifecycle::Opening,
 }
 
 impl Viewport {
@@ -153,7 +154,7 @@ impl Viewport {
             scale: 1.0,
             drag: None,
             temporary_pan: None,
-            task: None,
+            opening: Default::default(),
         }
     }
 
@@ -163,6 +164,9 @@ impl Viewport {
     }
 
     fn update_view(&mut self, change: impl FnOnce(&mut ViewState)) {
+        if self.editor.session().lifecycle() != crate::editor::Lifecycle::Ready {
+            return;
+        }
         let mut view = self.view_state();
         change(&mut view);
         if let Err(error) = self.editor.transition(|s| s.set_view(editing::DESKTOP, view)) {
@@ -531,70 +535,23 @@ impl Viewport {
         self
     }
 
-    /// Decode on the background executor, then install the photo on this thread.
-    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let name: SharedString = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()).into();
-        if let Some(id) = self.histogram.latest {
-            let _ = self.editor.transition(|s| s.cancel_operation(editing::DESKTOP, id));
-        }
+    fn install(&mut self, photo: Photo, cx: &mut Context<Self>) {
         self.histogram.invalidate_photo();
         self.original.clear(cx);
-        self.state = State::Loading(name.clone());
+        self.pick_task = None;
         self.render_error = None;
-        self.file_name = Some(name.clone());
-        cx.notify();
-        let is_jpeg = self.allow_jpeg
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if is_jpeg {
-                        jpeg::Jpeg::open(&path).map(Photo::Jpeg)
-                    } else {
-                        decode::decode(&path).map(Box::new).map(Photo::Raw)
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.task = None;
-                match result.and_then(|frame| this.install(frame, cx)) {
-                    Ok(()) => {
-                        this.render_frame(cx);
-                        this.request_histogram(cx);
-                        this.request_original(cx);
-                    }
-                    Err(error) => {
-                        log::error!("opening {name}: {error:#}");
-                        this.state = State::Failed(format!("{error:#}").into());
-                    }
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn install(&mut self, photo: Photo, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        self.surface.lock().unwrap_or_else(|error| error.into_inner()).take();
+        self.retry.store(false, Ordering::Release);
+        self.presenter = Presenter::default();
         let (size, label, jpeg) = match photo {
-            Photo::Raw(frame) => {
-                if self.develop.is_none() {
-                    self.develop = Some(Develop::new()?);
-                }
-                let develop = self.develop.as_mut().expect("created above");
-                develop.load(&frame)?;
-                if std::env::var("OPENCR_DEMOSAIC").is_ok_and(|method| method.eq_ignore_ascii_case("bilinear")) {
-                    develop.set_demosaic(DemosaicMethod::Bilinear)?;
-                }
+            Photo::Raw(develop, label) => {
                 self.file_orientation = develop.orientation();
                 self.as_shot = develop.as_shot_white();
-                (develop.image_size().expect("loaded above"), frame.label.into(), None)
+                let size = develop.image_size().expect("prepared photo");
+                self.develop = Some(*develop);
+                (size, label, None)
             }
             Photo::Jpeg(jpeg) => {
-                self.surface.lock().unwrap_or_else(|error| error.into_inner()).take();
-                self.retry.store(false, Ordering::Release);
-                self.presenter = Presenter::default();
                 self.develop = None;
                 self.file_orientation = Orientation::default();
                 self.as_shot = None;
@@ -630,7 +587,6 @@ impl Viewport {
         self.refit(shown);
         self.apply_denoise();
         self.state = State::Ready { label, size };
-        Ok(())
     }
 
     /// Noise reduction works on the sensor data, so a change develops the file again.
@@ -818,6 +774,9 @@ impl Render for Viewport {
             State::Empty => Some("Open a DNG with ⌘O or the folder button".into()),
             State::Loading(name) => Some(format!("Decoding {name}…").into()),
             State::Failed(error) => Some(error.clone()),
+            State::Ready { .. } if self.editor.session().lifecycle() == crate::editor::Lifecycle::Closing => {
+                Some("Waiting for file writes to finish…".into())
+            }
             State::Ready { .. } => self.render_error.clone(),
         };
         div()

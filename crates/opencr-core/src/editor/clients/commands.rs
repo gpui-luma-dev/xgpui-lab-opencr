@@ -199,6 +199,9 @@ enum RequestStatus {
 
 impl Client<'_> {
     pub fn describe(&self) -> Vec<Descriptor> {
+        if self.host.session.lifecycle != Lifecycle::Ready {
+            return Vec::new();
+        }
         [
             SET_VIEW,
             SELECT,
@@ -280,6 +283,7 @@ impl Client<'_> {
 
     fn validate(&self, request: &Envelope) -> Result<(), Error> {
         let session = &self.host.session;
+        session.lifecycle.ensure_ready()?;
         if let Action::SetView(view) = request.action {
             return Ok(session.can_set_view(self.context, view)?);
         }

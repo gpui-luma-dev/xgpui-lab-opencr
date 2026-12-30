@@ -109,6 +109,7 @@ pub struct Operation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    SessionNotReady,
     QueueFull,
     DestinationBusy,
     NotOwner,
@@ -124,6 +125,14 @@ pub(super) struct Operations {
 }
 
 impl Operations {
+    pub(super) fn begin_close(&mut self) {
+        self.resolve(Outcome::Cancelled, |op| op.work.destination().is_none());
+    }
+
+    pub(super) fn drained(&self) -> bool {
+        self.active.is_empty()
+    }
+
     fn finish(&mut self, id: OperationId, outcome: Outcome) {
         let Some(mut op) = self.active.remove(&id) else { return };
         self.sequence += 1;
@@ -183,6 +192,7 @@ impl Operations {
 
 impl Session {
     pub(super) fn can_request(&self, owner: ContextId, work: Work) -> Result<(), Error> {
+        self.lifecycle.ensure_ready().map_err(|_| Error::SessionNotReady)?;
         if let Some(dest) = work.destination()
             && self.operations.active.values().any(|op| op.work.destination() == Some(dest))
         {
@@ -303,6 +313,7 @@ impl Session {
     pub fn cancel_operation(&mut self, owner: ContextId, id: OperationId) -> Result<(), Error> {
         self.can_cancel_operation(owner, id)?;
         self.operations.finish(id, Outcome::Cancelled);
+        self.finish_close();
         Ok(())
     }
 
@@ -349,6 +360,7 @@ impl Session {
             _ => return None,
         };
         self.operations.finish(op.id, outcome);
+        self.finish_close();
         Some(outcome)
     }
 }

@@ -42,6 +42,14 @@ Represent mutually exclusive states as enum variants carrying the data valid in 
 
 For example, Undo requires a ready session, an idle transaction, a preceding history entry and permission to edit. A running export changes none of those conditions. A drag changes one, so it disables Undo until the draft is resolved.
 
+### Replacing and closing a document
+
+BW Lab prepares the requested photo in the background while keeping the current editor usable. Only the latest open request can install a photo. A failed replacement leaves the current photo, filename, history and client connections intact. RAW preparation uses a separate GPU pipeline so a failed load cannot overwrite the displayed image. This temporarily requires resources for both photos.
+
+The trusted embedding calls `Host::close(ClosePolicy::IfClean)`. An active draft returns `EditInProgress` and a modified document returns `UnsavedChanges`. Either rejection leaves the session ready. BW Lab offers Cancel and Discard for replacement, window close and Quit. It rechecks the request, revision and draft before using `ClosePolicy::Discard`. To preserve changes, cancel the close. BW Lab has no file writer yet.
+
+Snapshots and document events expose `Lifecycle`. Closing cancels drafts, previews, histograms and computed edits. Revision and idle waits end with `Disconnected`. New commands are rejected. Keep the host alive, advance deadlines and deliver worker updates while accepted saves and exports finish. Their waiters receive the actual outcome or time out independently. The final file completion moves the session to `Closed`. With no files pending, close returns `Closed` immediately. Repeated close requests are safe.
+
 ### What a snapshot means
 
 A query returns an immutable snapshot at a complete transition boundary. A reader can distinguish the committed document from an optional draft and can see which operations and results belong to each. Runtime handles and UI objects stay with their owners.

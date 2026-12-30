@@ -121,6 +121,7 @@ impl Session {
     }
 
     pub fn can_set_view(&self, owner: ContextId, next: ViewState) -> Result<(), Rejection> {
+        self.lifecycle.ensure_ready()?;
         if self.view(owner).revision != next.revision {
             return Err(Rejection::StaleView);
         }

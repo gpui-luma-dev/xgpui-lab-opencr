@@ -221,7 +221,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([128, 128, 128, 255])));
                 let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
-                v.install(Photo::Jpeg(jpeg), cx).unwrap();
+                v.install(Photo::Jpeg(jpeg), cx);
                 let mut bins = [0; crate::engine::histogram::BINS];
                 bins[128] = 100;
                 v.histogram.counts = Some(Arc::new(Histogram { channels: [bins; 4] }));
@@ -251,7 +251,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([100, 100, 100, 255])));
                 let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
-                v.install(Photo::Jpeg(jpeg), cx).unwrap();
+                v.install(Photo::Jpeg(jpeg), cx);
                 v.request_histogram(cx);
                 v.set_gradient_mask(
                     Some(crate::engine::gradient::GradientMask { exposure: 1., ..Default::default() }),
@@ -281,7 +281,7 @@ mod tests {
                 let frame = Frame::new(RgbaImage::from_pixel(1, 1, Rgba([value, value, value, 255])));
                 let jpeg = Jpeg { size: [1, 1], image: Arc::new(RenderImage::new([frame])) };
                 viewport.histogram.invalidate_photo();
-                viewport.install(Photo::Jpeg(jpeg), cx).unwrap();
+                viewport.install(Photo::Jpeg(jpeg), cx);
                 viewport.request_histogram(cx);
                 assert!(viewport.histogram.task.is_some());
                 assert_eq!(

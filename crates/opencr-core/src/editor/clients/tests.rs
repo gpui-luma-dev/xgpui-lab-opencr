@@ -518,3 +518,69 @@ fn malformed_views_are_atomic_and_rapid_camera_updates_coalesce() {
     assert_eq!(client.query().snapshot, watch.view.snapshot);
     assert!(client.history().is_empty());
 }
+
+#[test]
+fn closing_requires_an_explicit_decision_and_retires_drafts_and_waits() {
+    let mut host = Host::default();
+    let key = host.connect(A, full());
+    let mut client = host.client(key).unwrap();
+    client.run(set(10)).unwrap();
+    assert_eq!(host.close(ClosePolicy::IfClean), Err(Rejection::UnsavedChanges));
+    let mut client = host.client(key).unwrap();
+    let id = client.run(begin()).unwrap().transaction.unwrap();
+    client.run(Action::Update(id, 20)).unwrap();
+    let before = client.query();
+    let watch = client.observe(Filter::Document).unwrap().subscription;
+    let wait = client.wait(WaitFor::Revision(2), LEASE).unwrap();
+    assert_eq!(host.close(ClosePolicy::IfClean), Err(Rejection::EditInProgress));
+    assert_eq!(host.client(key).unwrap().query(), before);
+    assert_eq!(host.close(ClosePolicy::Discard), Ok(Lifecycle::Closed));
+    assert_eq!(host.next_deadline(), None);
+    assert_eq!(wait.try_recv(), Ok(Err(Error::Disconnected)));
+    let mut client = host.client(key).unwrap();
+    assert_eq!(client.poll(watch).unwrap().unwrap().lifecycle, Lifecycle::Closed);
+    assert_eq!(client.query().snapshot.committed, before.snapshot.committed);
+    assert!(!client.query().busy);
+    assert!(client.describe().is_empty());
+    let rejected = Error::Rejected(Rejection::SessionNotReady);
+    for action in [set(3), Action::Commit(id), Action::SetView(Default::default()), Action::History(Direction::Undo)] {
+        let request = client.query().command(CommandId(10), action);
+        assert_eq!(client.can_execute(&request), Err(rejected));
+    }
+    assert_eq!(client.run(set(3)), Err(rejected));
+    assert_eq!(host.close(ClosePolicy::IfClean), Ok(Lifecycle::Closed));
+    assert_eq!(host.session().snapshot(ContextId(0)).revision, 1);
+}
+
+#[test]
+fn close_cancels_replaceable_work_but_drains_accepted_files_and_reports_each_outcome() {
+    let mut host = Host::default();
+    let compute = host.register_worker(Worker::ComputeEdit);
+    let saves = host.register_worker(Worker::Save);
+    let exports = host.register_worker(Worker::Export);
+    let key = host.connect(A, Grants { edit: true, destinations: vec![FILE, Destination(43)] });
+    let mut client = host.client(key).unwrap();
+    let mut start = |action| {
+        let id = client.run(action).unwrap().operation.unwrap();
+        client.wait(WaitFor::Operation(id), LEASE).unwrap()
+    };
+    let computed = start(Action::ComputeEdit);
+    let saved = start(Action::Save(FILE));
+    let exported = start(Action::Export(Destination(43)));
+    let save = saves.try_recv().unwrap().attempt;
+    let export = exports.try_recv().unwrap().attempt;
+    let stale = compute.try_recv().unwrap().attempt;
+    assert!(host.transition(|s| s.begin_write(save)));
+    assert_eq!(host.close(ClosePolicy::IfClean), Ok(Lifecycle::Closing));
+    assert_eq!(computed.try_recv().unwrap().unwrap().outcome, Some(Outcome::Cancelled));
+    assert_eq!(host.transition(|s| s.complete(stale, Completion::Proposed(Edit::ResetBrightness))), None);
+    assert_eq!(host.client(key).unwrap().run(set(2)), Err(Error::Rejected(Rejection::SessionNotReady)));
+    assert!(host.transition(|s| s.begin_write(export)));
+    host.transition(|s| s.complete(save, Completion::Written));
+    assert_eq!(saved.try_recv().unwrap().unwrap().outcome, Some(Outcome::Succeeded { revision: 0 }));
+    assert_eq!(host.session().lifecycle(), Lifecycle::Closing);
+    host.transition(|s| s.complete(export, Completion::Failed(Failure::Worker)));
+    assert_eq!(exported.try_recv().unwrap().unwrap().outcome, Some(Outcome::Failed(Failure::Worker)));
+    assert_eq!(host.session().lifecycle(), Lifecycle::Closed);
+    assert_eq!(host.transition(|s| s.complete(export, Completion::Written)), None);
+}

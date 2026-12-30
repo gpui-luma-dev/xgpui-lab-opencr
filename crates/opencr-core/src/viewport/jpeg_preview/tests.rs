@@ -39,7 +39,7 @@ fn jpeg_zoom_keeps_adjusted_pixels_until_the_new_frame_arrives() {
             v.update_view(|view| view.extent = [32, 32]);
             let pixels = RgbaImage::from_pixel(32, 32, Rgba([128, 128, 128, 255]));
             let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-            v.install(Photo::Jpeg(Jpeg { image, size: [32, 32] }), cx).unwrap();
+            v.install(Photo::Jpeg(Jpeg { image, size: [32, 32] }), cx);
             let mut levels = Levels::default();
             levels.move_to(crate::engine::levels::Handle::Black, 0.4);
             v.set_levels(levels, cx);
@@ -266,7 +266,7 @@ fn masked_brightness_survives_hiding_the_jpeg_overlay_and_matches_histogram() {
             v.update_view(|view| view.extent = [8, 8]);
             let pixels = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
             let image = Arc::new(RenderImage::new([Frame::new(pixels)]));
-            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx);
             v.update_view(|view| view.camera = Camera { center: [4., 4.], zoom: 1. });
             v.set_gradient_mask(Some(GradientMask::default()), cx);
             v.edit_gradient(true, cx);
@@ -304,7 +304,7 @@ fn cancellation_immediately_removes_rendered_draft_and_rejects_its_late_replacem
             v.update_view(|view| view.extent = [8, 8]);
             let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
             let image = Arc::new(RenderImage::new([frame]));
-            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx).unwrap();
+            v.install(Photo::Jpeg(Jpeg { image, size: [8, 8] }), cx);
             v.edit_basic(Edit::Set(Field::Brightness, 10), cx);
             v.begin_edit(tool, cx);
             v.update_edit(tool, Update::Value(40), cx);
@@ -347,8 +347,7 @@ fn edit_and_undo_in_one_client_visit_replace_the_superseded_preview() {
         view.update(cx, |v, cx| {
             v.update_view(|view| view.extent = [8, 8]);
             let frame = Frame::new(RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255])));
-            v.install(Photo::Jpeg(Jpeg { image: Arc::new(RenderImage::new([frame])), size: [8, 8] }), cx)
-                .unwrap();
+            v.install(Photo::Jpeg(Jpeg { image: Arc::new(RenderImage::new([frame])), size: [8, 8] }), cx);
             v.edit_basic(Edit::Set(Field::Brightness, 10), cx);
             assert!(v.jpeg_preview.task.is_some());
             v.with_editor(cx, |h| {

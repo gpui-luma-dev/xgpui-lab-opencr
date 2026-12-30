@@ -111,7 +111,7 @@ mod tests {
         let view = app.update(|cx| cx.new(|_| Viewport::new(crate::theme::default_look()).with_monochrome_default()));
         app.update(|cx| {
             view.update(cx, |v, cx| {
-                v.install(Photo::Jpeg(Jpeg { image: photo.clone(), size: [4, 4] }), cx).unwrap();
+                v.install(Photo::Jpeg(Jpeg { image: photo.clone(), size: [4, 4] }), cx);
                 assert!(v.jpeg_grayscale());
                 assert!(Arc::ptr_eq(&v.original_thumbnail().unwrap(), &photo));
                 v.request_histogram(cx);
@@ -123,11 +123,22 @@ mod tests {
                 for bins in &v.histogram().unwrap().channels {
                     assert_eq!(bins[54], 16);
                 }
+                v.apply_edit(crate::editor::Edit::Set(crate::editor::Field::Brightness, 42), cx);
                 v.toggle_original(cx);
                 assert!(!v.jpeg_grayscale());
+                v.file_name = Some("original.jpg".into());
                 v.open_path("/nonexistent/next.dng".into(), cx);
-                assert!(v.original_thumbnail().is_none());
             })
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(v.state(), State::Ready { .. }));
+            assert_eq!(v.file_name().unwrap().as_ref(), "original.jpg");
+            assert!(v.editor_snapshot().modified && v.editor_snapshot().undo.is_some());
+            assert_eq!(v.active_basic().brightness, 42);
+            assert!(Arc::ptr_eq(&v.original_thumbnail().unwrap(), &photo));
+            assert!(v.histogram().is_some());
         });
     }
 

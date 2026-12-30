@@ -126,6 +126,7 @@ impl Viewport {
             self.renew_outputs(cx);
         }
         self.schedule_editor_timer(elapsed, cx);
+        self.finish_replacement(cx);
         Some(result)
     }
 
@@ -142,7 +143,9 @@ impl Viewport {
     }
 
     pub fn desktop_can_edit(&self) -> bool {
-        self.has_image() && self.editor_snapshot().draft.is_none_or(|draft| draft.owner == DESKTOP)
+        self.has_image()
+            && self.editor.session().lifecycle() == crate::editor::Lifecycle::Ready
+            && self.editor_snapshot().draft.is_none_or(|draft| draft.owner == DESKTOP)
     }
 
     pub fn histogram_operation(&self) -> Option<Operation> {
@@ -165,6 +168,9 @@ impl Viewport {
 
     // Commit can leave the visible values unchanged while retiring the draft's jobs.
     fn renew_outputs(&mut self, cx: &mut Context<Self>) {
+        if self.editor.session().lifecycle() != crate::editor::Lifecycle::Ready {
+            return;
+        }
         if self.obsolete(self.histogram.latest) {
             self.request_histogram(cx);
         }
@@ -267,8 +273,13 @@ impl Viewport {
         self.end_gradient_drag();
         self.jpeg_preview.end_draft(d.id, None, cx);
         self.histogram.end_draft(d.id, None);
-        self.project_edit(d.document, EditOrigin::Desktop, cx);
-        self.renew_outputs(cx);
+        if self.editor.session().lifecycle() == crate::editor::Lifecycle::Ready {
+            self.project_edit(d.document, EditOrigin::Desktop, cx);
+            self.renew_outputs(cx);
+        } else {
+            self.adjust.gradient_mask = self.editor_snapshot().committed.mask;
+            cx.notify();
+        }
     }
 }
 

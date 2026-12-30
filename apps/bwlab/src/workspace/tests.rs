@@ -1256,3 +1256,64 @@ fn remote_client_observes_luma_undoes_once_and_expires_without_input() {
     click(&mut cx, "redo");
     viewport.update(&mut cx, |v, _| assert_eq!(v.levels().basic().brightness, 50));
 }
+
+#[test]
+fn closing_the_window_requires_current_discard_consent() {
+    use opencr_core::editor::{Edit, Field};
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let view = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let edit = |cx: &mut VisualTestContext, n| {
+        view.update(cx, |v, cx| v.apply_edit(Edit::Set(Field::Brightness, n), cx));
+    };
+    let close = |cx: &mut VisualTestContext| {
+        window.update(cx, |_, window, cx| window.request_close(cx)).unwrap();
+        cx.run_until_parked();
+    };
+    edit(&mut cx, 20);
+    close(&mut cx);
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(view.update(&mut cx, |v, _| v.active_basic().brightness), 20);
+    close(&mut cx);
+    edit(&mut cx, 40);
+    app.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert!(app.has_pending_prompt());
+    assert_eq!(app.windows().len(), 1);
+    app.simulate_prompt_answer("Discard");
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
+}
+
+#[test]
+fn closing_the_window_waits_for_an_accepted_write() {
+    use opencr_core::editor::{
+        Lifecycle,
+        operations::{Completion, Destination, Work},
+    };
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let view = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
+    let job = view.update(&mut cx, |v, cx| {
+        v.with_editor(cx, |host| {
+            host.transition(|session| {
+                let id = session.request(opencr_core::editor::ContextId(0), Work::Save(Destination(12))).unwrap();
+                let job = session.dispatch(id).unwrap();
+                assert!(session.begin_write(job.attempt));
+                job
+            })
+        })
+        .unwrap()
+    });
+    window.update(&mut cx, |_, window, cx| window.request_close(cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
+    view.update(&mut cx, |v, cx| {
+        assert_eq!(v.editor_snapshot().lifecycle, Lifecycle::Closing);
+        v.with_editor(cx, |host| host.transition(|s| s.complete(job.attempt, Completion::Written))).unwrap();
+    });
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
+}
