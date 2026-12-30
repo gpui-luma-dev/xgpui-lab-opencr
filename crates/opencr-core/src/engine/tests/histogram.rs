@@ -90,3 +90,27 @@ fn zone_hatching_only_marks_matching_display_pixels_and_leaves_counts_unchanged(
     develop.set_zone_mask(Zones::default());
     assert_eq!(draw(&develop, &view), original);
 }
+
+#[test]
+#[ignore = "requires a GPU, no GUI or window"]
+fn client_capture_uses_its_own_curve_without_changing_desktop_or_original() {
+    use crate::engine::{
+        capture,
+        levels::{Handle, Levels},
+    };
+    let mut develop = Develop::new().unwrap();
+    develop.load(&frame(136, 136, |_, _, color| NEUTRAL[color as usize] * 0.3)).unwrap();
+    let adjust = Adjustments { saturation: -1., ..Adjustments::as_shot(develop.as_shot_white()) };
+    let view = View { viewport: [16, 16], center: [64., 64.], zoom: 1., adjust, overlay: None };
+    let original = capture::render(&develop, &view).unwrap();
+    let mut desktop = Levels::default();
+    desktop.move_to(Handle::White, 0.7);
+    develop.set_levels(desktop);
+    let before = draw(&develop, &view);
+    let mut requested = Levels::default();
+    requested.move_to(Handle::Black, 0.5);
+    let pixels = capture::start_with_levels(&develop, &view, requested).unwrap()().unwrap();
+    assert!(pixels.rgba[0] < original.rgba[0]);
+    assert_eq!(capture::render(&develop, &view).unwrap().rgba, original.rgba);
+    assert_eq!(draw(&develop, &view), before);
+}

@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 mod commands;
+mod results;
+pub use results::{Availability, Output, ResultData, ResultKey, ResultVersion};
 mod observe;
 pub use commands::{Action, Descriptor, Permission, HistoryPolicy};
 pub use observe::{Event, Filter, Observation, Subscription, WaitFor, WaitResult, Waiter};
@@ -53,6 +55,7 @@ pub struct Envelope {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Receipt {
+    pub result: Option<ResultKey>,
     pub session: SessionId,
     pub id: CommandId,
     pub revision: u64,
@@ -65,6 +68,7 @@ pub struct Receipt {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
+    client: ClientId,
     pub session: SessionId,
     pub sequence: u64,
     pub snapshot: Snapshot,
@@ -133,6 +137,8 @@ struct Lease {
 /// Background command implementations supplied by the embedding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Worker {
+    Histogram,
+    Preview,
     ComputeEdit,
     Save,
     Export,
@@ -297,6 +303,7 @@ impl Client<'_> {
         let mut snapshot = self.host.session.snapshot(self.context);
         snapshot.draft = snapshot.draft.filter(|d| d.owner == self.context);
         View {
+            client: self.connection.client,
             view_state: self.host.session.view(self.context),
             session: self.host.id,
             sequence: self.host.sequence,

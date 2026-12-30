@@ -7,6 +7,7 @@ const CAPACITY: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
+    Result(Output),
     View,
     Document,
     Operation(OperationId),
@@ -14,6 +15,7 @@ pub enum Filter {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitFor {
+    Result(ResultKey),
     /// An exact revision. Passing it ends the wait with Superseded.
     Revision(u64),
     Idle,
@@ -22,6 +24,7 @@ pub enum WaitFor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WaitResult {
+    pub result: Option<ResultKey>,
     pub sequence: u64,
     pub revision: u64,
     pub outcome: Option<Outcome>,
@@ -34,6 +37,7 @@ pub struct Subscription(u64, u64);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Observation {
+    pub availability: Option<Availability>,
     pub view: View,
     pub operation: Option<Operation>,
     pub subscription: Subscription,
@@ -41,6 +45,7 @@ pub struct Observation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
+    pub output: Option<Output>,
     pub lifecycle: Lifecycle,
     pub view_revision: Option<u64>,
     pub sequence: u64,
@@ -52,6 +57,14 @@ pub struct Event {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stamp {
+    Result {
+        output: Output,
+        revision: u64,
+        view: u64,
+        draft: Option<(TransactionId, u64)>,
+        requested: Option<(OperationId, Status, u8)>,
+        available: Option<OperationId>,
+    },
     View(u64),
     Document {
         lifecycle: Lifecycle,
@@ -67,6 +80,14 @@ enum Stamp {
 impl Stamp {
     fn read(session: &Session, owner: ContextId, filter: Filter) -> Result<Self, Error> {
         match filter {
+            Filter::Result(output) => Ok(Self::Result {
+                output,
+                revision: session.revision,
+                view: session.view(owner).revision,
+                draft: session.draft.filter(|d| d.owner == owner).map(|d| (d.id, d.updates)),
+                requested: session.latest_result_request(owner, output).map(|op| (op.id, op.status, op.progress)),
+                available: session.available_result(owner, output).map(|op| op.id),
+            }),
             Filter::View => Ok(Self::View(session.view(owner).revision)),
             Filter::Document => {
                 let state = session.snapshot(owner);
@@ -103,6 +124,7 @@ impl Stream {
             return true;
         }
         let mut event = Event {
+            output: None,
             lifecycle: session.lifecycle,
             view_revision: None,
             sequence,
@@ -112,6 +134,13 @@ impl Stream {
             command: command.filter(|(owner, _)| *owner == self.owner).map(|(_, id)| id),
         };
         let replace = match next {
+            Stamp::Result { output, view, draft, requested, .. } => {
+                event.output = Some(output);
+                event.operation = requested;
+                event.view_revision = Some(view);
+                event.transaction = draft.map(|d| d.0);
+                !self.queue.is_empty()
+            }
             Stamp::View(revision) => {
                 event.view_revision = Some(revision);
                 !self.queue.is_empty()
@@ -148,8 +177,28 @@ struct Pending {
 impl Pending {
     fn check(&self, session: &Session, sequence: u64) -> bool {
         let revision = session.revision;
-        let result = |outcome| Ok(WaitResult { sequence, revision, outcome });
+        let result = |outcome| Ok(WaitResult { result: None, sequence, revision, outcome });
         let answer = match self.condition {
+            WaitFor::Result(key) => {
+                let v = key.version;
+                let current = v.is_current(session, self.owner);
+                match session.operation(key.operation).map(|op| op.status) {
+                    None => Err(Error::ResyncRequired),
+                    Some(Status::Finished(Outcome::Superseded)) => Err(Error::Superseded),
+                    Some(Status::Finished(outcome @ Outcome::Succeeded { .. })) => {
+                        if !current {
+                            Err(Error::Superseded)
+                        } else if session.result_data(self.owner, key.operation).is_none() {
+                            Err(Error::ResyncRequired)
+                        } else {
+                            Ok(WaitResult { result: Some(key), sequence, revision, outcome: Some(outcome) })
+                        }
+                    }
+                    Some(Status::Finished(outcome)) => result(Some(outcome)),
+                    _ if !current => Err(Error::Superseded),
+                    _ => return false,
+                }
+            }
             WaitFor::Idle | WaitFor::Revision(_) if session.lifecycle != Lifecycle::Ready => Err(Error::Disconnected),
             WaitFor::Revision(r) if revision > r => Err(Error::Superseded),
             WaitFor::Revision(r) if revision == r => result(None),
@@ -219,7 +268,7 @@ impl Client<'_> {
     pub fn observe(&mut self, filter: Filter) -> Result<Observation, Error> {
         self.host.session.lifecycle.ensure_ready()?;
         let operation = match filter {
-            Filter::Document | Filter::View => None,
+            Filter::Document | Filter::View | Filter::Result(_) => None,
             Filter::Operation(id) => Some(self.operation(id)?),
         };
         let view = self.query();
@@ -233,7 +282,12 @@ impl Client<'_> {
         observers
             .streams
             .insert(subscription, Stream { owner: self.context, filter, last, queue: VecDeque::new() });
-        Ok(Observation { view, operation, subscription })
+        let availability = if let Filter::Result(kind) = filter {
+            Some(self.availability(kind))
+        } else {
+            None
+        };
+        Ok(Observation { view, operation, subscription, availability })
     }
 
     pub fn poll(&mut self, id: Subscription) -> Result<Option<Event>, Error> {
@@ -257,6 +311,9 @@ impl Client<'_> {
     /// One-shot result. Receive outside the host's transition loop. The host
     /// advances deadlines even when workers are idle. Timeouts never cancel work.
     pub fn wait(&mut self, condition: WaitFor, timeout: Duration) -> Result<Waiter, Error> {
+        if let WaitFor::Result(key) = condition {
+            self.check_key(key)?;
+        }
         if let WaitFor::Operation(id) = condition {
             self.operation(id)?;
         }

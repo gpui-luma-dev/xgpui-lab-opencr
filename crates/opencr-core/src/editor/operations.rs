@@ -1,5 +1,7 @@
 //! Session-owned decisions about work. The host dispatches jobs outside the
 //! transition and keeps physical worker slots until the jobs actually return.
+mod results;
+pub use results::{Output, ResultData, MAX_PREVIEW_PIXELS};
 use super::view::ViewState;
 use super::{ContextId, Document, Edit, NodeId, Rejection, Session, Target, TransactionId};
 use std::collections::{BTreeMap, VecDeque};
@@ -27,7 +29,7 @@ pub enum Work {
 }
 
 impl Work {
-    fn interactive(self) -> bool {
+    pub(super) fn interactive(self) -> bool {
         matches!(self, Self::Histogram | Self::Preview)
     }
 
@@ -68,6 +70,7 @@ pub enum Failure {
     Dispatch,
     Worker,
     InvalidEdit(Rejection),
+    InvalidResult,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +107,7 @@ pub struct Operation {
     pub input: Input,
     pub status: Status,
     pub progress: u8,
+    pub(crate) exact: bool,
     attempt: u64,
 }
 
@@ -122,10 +126,12 @@ pub(super) struct Operations {
     pub(super) sequence: u64,
     active: BTreeMap<OperationId, Operation>,
     finished: VecDeque<Operation>,
+    results: VecDeque<results::Stored>,
 }
 
 impl Operations {
     pub(super) fn begin_close(&mut self) {
+        self.results.clear();
         self.resolve(Outcome::Cancelled, |op| op.work.destination().is_none());
     }
 
@@ -141,7 +147,8 @@ impl Operations {
             op.progress = 100;
         }
         if self.finished.len() == RETAINED {
-            self.finished.pop_front();
+            let expired = self.finished.pop_front().unwrap();
+            self.remove_result(expired.id);
         }
         self.finished.push_back(op);
     }
@@ -169,7 +176,8 @@ impl Operations {
             || old.clipping_warnings != new.clipping_warnings
             || old.gradient_overlay != new.gradient_overlay;
         self.resolve(Outcome::Superseded, |op| {
-            op.owner == owner && ((op.work == Work::Preview && preview) || (op.work == Work::Histogram && original))
+            op.owner == owner
+                && (op.exact || (op.work == Work::Preview && preview) || (op.work == Work::Histogram && original))
         });
     }
 
@@ -177,21 +185,23 @@ impl Operations {
         // Histogram counts precede Levels. The adapter remaps them at display time.
         self.resolve(Outcome::Superseded, |op| {
             owner.is_none_or(|owner| owner == op.owner)
-                && (op.work == Work::Preview || (op.work == Work::Histogram && old.mask != new.mask))
+                && (op.exact || op.work == Work::Preview || (op.work == Work::Histogram && old.mask != new.mask))
         });
     }
 
     pub(super) fn end_draft(&mut self, id: TransactionId) {
+        self.remove_draft(id);
         self.resolve(Outcome::Superseded, |op| op.input.draft.is_some_and(|(draft, _)| draft == id));
     }
 
     pub(super) fn disconnect(&mut self, owner: ContextId) {
+        self.remove_owner(owner);
         self.resolve(Outcome::Cancelled, |op| op.owner == owner && op.work.destination().is_none());
     }
 }
 
 impl Session {
-    pub(super) fn can_request(&self, owner: ContextId, work: Work) -> Result<(), Error> {
+    pub(super) fn can_request(&self, owner: ContextId, work: Work, exact: bool) -> Result<(), Error> {
         self.lifecycle.ensure_ready().map_err(|_| Error::SessionNotReady)?;
         if let Some(dest) = work.destination()
             && self.operations.active.values().any(|op| op.work.destination() == Some(dest))
@@ -202,8 +212,9 @@ impl Session {
             return Ok(());
         }
         if self.operations.active.len() >= MAX_PENDING
-            || (!work.interactive()
-                && self.operations.active.values().filter(|op| !op.work.interactive()).count() >= MAX_BACKGROUND)
+            || ((exact || !work.interactive())
+                && self.operations.active.values().filter(|op| op.exact || !op.work.interactive()).count()
+                    >= MAX_BACKGROUND)
         {
             return Err(Error::QueueFull);
         }
@@ -213,7 +224,13 @@ impl Session {
     /// Pins the accepted document without acquiring the writer. A newer interactive
     /// request replaces only this client's demand for the same output.
     pub fn request(&mut self, owner: ContextId, work: Work) -> Result<OperationId, Error> {
-        self.can_request(owner, work)?;
+        self.enqueue(owner, work, false)
+    }
+
+    /// Exact outputs pin all input versions and share background capacity,
+    /// leaving reserved slots for the viewport's replaceable samples.
+    pub(super) fn enqueue(&mut self, owner: ContextId, work: Work, exact: bool) -> Result<OperationId, Error> {
+        self.can_request(owner, work, exact)?;
         if work.interactive() {
             self.operations.resolve(Outcome::Superseded, |op| op.owner == owner && op.work == work);
         }
@@ -233,7 +250,7 @@ impl Session {
         let id = OperationId(NEXT.fetch_add(1, Ordering::Relaxed));
         self.operations
             .active
-            .insert(id, Operation { id, owner, work, input, status: Status::Queued, progress: 0, attempt: 0 });
+            .insert(id, Operation { id, owner, work, input, status: Status::Queued, progress: 0, exact, attempt: 0 });
         Ok(id)
     }
 
@@ -269,6 +286,13 @@ impl Session {
         op.progress = 0;
         self.operations.sequence += 1;
         true
+    }
+
+    pub(crate) fn running(&self, attempt: Attempt) -> bool {
+        self.operations
+            .active
+            .get(&attempt.operation)
+            .is_some_and(|op| op.attempt == attempt.number && op.status == Status::Running)
     }
 
     pub fn progress(&mut self, attempt: Attempt, percent: u8) -> bool {
@@ -342,6 +366,7 @@ impl Session {
         let revision = op.input.revision;
         let outcome = match (op.work, result) {
             (_, Completion::Failed(reason)) => Outcome::Failed(reason),
+            (_, Completion::Derived) if op.exact => Outcome::Failed(Failure::InvalidResult),
             (Work::Histogram | Work::Preview, Completion::Derived) => Outcome::Succeeded { revision },
             (Work::ComputeEdit, Completion::Proposed(edit)) => {
                 let command = super::Command { revision, target: op.input.target, edit };

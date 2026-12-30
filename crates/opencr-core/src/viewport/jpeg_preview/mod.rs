@@ -259,3 +259,42 @@ impl Request {
         self.same_adjusted_source(other) && self.camera == other.camera && self.extent == other.extent
     }
 }
+
+/// A separate raster for the requesting client. Never sample the desktop frame.
+pub(super) fn client_preview(
+    source: &RenderImage,
+    size: [u32; 2],
+    view: super::ViewState,
+    document: crate::editor::Document,
+) -> image::RgbaImage {
+    let bytes = source.as_bytes(0).expect("decoded JPEG");
+    if view.show_original {
+        let [w, h] = size;
+        let photo = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, bytes).expect("decoded JPEG");
+        let [width, height] = view.extent;
+        return image::RgbaImage::from_fn(width, height, |x, y| {
+            let at = |i: u32, axis: usize| {
+                view.camera.center[axis] + (i as f32 + 0.5 - view.extent[axis] as f32 * 0.5) / view.camera.zoom
+            };
+            let (x, y) = (at(x, 0), at(y, 1));
+            if !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) {
+                return image::Rgba([0; 4]);
+            }
+            let mut pixel = image::imageops::sample_bilinear(&photo, x / w as f32, y / h as f32).unwrap();
+            pixel.0.swap(0, 2);
+            pixel
+        });
+    }
+    Request {
+        mask: document.mask.filter(|m| m.has_edits()),
+        preview: false,
+        levels: document.levels,
+        grayscale: true,
+        clipping: false,
+        photo: source.id,
+        camera: view.camera,
+        extent: view.extent,
+        zones: Default::default(),
+    }
+    .raster(bytes, size, &mut None, &Mips::default(), true)
+}

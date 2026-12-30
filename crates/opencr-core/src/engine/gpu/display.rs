@@ -422,19 +422,33 @@ impl Develop {
 
     /// Encode the display pass into `target`, which must be `Rgba16Float` and render-attachable.
     pub fn encode(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
-        self.encode_frame(target, view, true)
+        self.encode_frame(target, view, None)
     }
 
-    pub(crate) fn encode_without_zones(&self, target: &wgpu::Texture, view: &View) -> Result<wgpu::CommandBuffer> {
-        self.encode_frame(target, view, false)
+    pub(crate) fn encode_without_zones(
+        &self,
+        target: &wgpu::Texture,
+        view: &View,
+        levels: crate::engine::levels::Levels,
+    ) -> Result<wgpu::CommandBuffer> {
+        self.encode_frame(target, view, Some(levels))
     }
 
-    fn encode_frame(&self, target: &wgpu::Texture, view: &View, display: bool) -> Result<wgpu::CommandBuffer> {
+    fn encode_frame(
+        &self,
+        target: &wgpu::Texture,
+        view: &View,
+        capture: Option<crate::engine::levels::Levels>,
+    ) -> Result<wgpu::CommandBuffer> {
         ensure!(!self.lost.load(Ordering::Acquire), "the GPU device was lost; restart opencr");
         let loaded = self.loaded.as_ref().context("no image loaded")?;
         let mut params = Self::view_params(loaded, view)?;
-        let split = if display { self.split } else { None };
-        if display {
+        let split = if capture.is_none() { self.split } else { None };
+        if let Some(levels) = capture {
+            if levels != Default::default() {
+                params.levels.as_flattened_mut().copy_from_slice(&levels.float_table());
+            }
+        } else {
             // Bits 0..10 select zones. Bits 11 and 12 show clipping and the gradient.
             let flags = self.zone_mask.bits()
                 | (u16::from(self.clipping_warnings) << 11)

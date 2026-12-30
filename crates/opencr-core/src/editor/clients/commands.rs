@@ -30,6 +30,7 @@ pub struct Descriptor {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    RequestResult(ResultVersion),
     SetView(ViewState),
     Select(Target),
     Batch { target: Target, edits: Vec<Edit> },
@@ -112,6 +113,22 @@ const UPDATE: Descriptor =
 const RENEW: Descriptor = descriptor("draft.renew", "transaction", Write, HistoryPolicy::None, "receipt", None);
 const COMMIT: Descriptor = descriptor("draft.commit", "transaction", Write, Record, "receipt", None);
 const CANCEL: Descriptor = descriptor("draft.cancel", "transaction", Write, HistoryPolicy::None, "receipt", None);
+const HISTOGRAM: Descriptor = descriptor(
+    "result.histogram",
+    "exact document, view and draft version",
+    Permission::OwnView,
+    HistoryPolicy::None,
+    "result key",
+    Some(Worker::Histogram),
+);
+const PREVIEW: Descriptor = descriptor(
+    "result.preview",
+    "exact document, view and draft version with nonempty extent up to 4194304 pixels",
+    Permission::OwnView,
+    HistoryPolicy::None,
+    "result key",
+    Some(Worker::Preview),
+);
 const COMPUTE: Descriptor = descriptor("basic.compute", "", Write, Proposal, "operation", Some(Worker::ComputeEdit));
 const SAVE: Descriptor = descriptor(
     "document.save",
@@ -128,6 +145,10 @@ const STOP: Descriptor = descriptor("operation.cancel", "operation", Owner, Hist
 impl Action {
     pub fn descriptor(&self) -> Descriptor {
         match self {
+            Self::RequestResult(version) => match version.output {
+                Output::Preview => PREVIEW,
+                Output::Histogram => HISTOGRAM,
+            },
             Self::SetView(_) => SET_VIEW,
             Self::Select(_) => SELECT,
             Self::Batch { .. } => BATCH,
@@ -169,6 +190,7 @@ impl Action {
 
     fn work(&self) -> Option<Work> {
         match self {
+            Self::RequestResult(version) => Some(version.output.work()),
             Self::ComputeEdit => Some(Work::ComputeEdit),
             Self::Save(dest) => Some(Work::Save(*dest)),
             Self::Export(dest) => Some(Work::Export(*dest)),
@@ -219,6 +241,8 @@ impl Client<'_> {
             RENEW,
             COMMIT,
             CANCEL,
+            PREVIEW,
+            HISTOGRAM,
             COMPUTE,
             SAVE,
             EXPORT,
@@ -338,10 +362,24 @@ impl Client<'_> {
             Action::CancelOperation(id) => session.can_cancel_operation(self.context, *id)?,
             action => {
                 let kind = action.descriptor().worker.expect("operation command");
-                if self.host.worker(kind)?.is_full() {
+                let worker = self.host.worker(kind)?;
+                if let Action::RequestResult(version) = action {
+                    version.check(self.connection)?;
+                    if !version.is_current(session, self.context) {
+                        return Err(Error::Superseded);
+                    }
+                    if version.output == Output::Preview {
+                        let [w, h] = session.view(self.context).extent;
+                        if !(1..=operations::MAX_PREVIEW_PIXELS).contains(&(u64::from(w) * u64::from(h))) {
+                            return Err(Rejection::OutOfRange.into());
+                        }
+                    }
+                }
+                if worker.is_full() {
                     return Err(operations::Error::QueueFull.into());
                 }
-                session.can_request(self.context, action.work().expect("operation command"))?;
+                let work = action.work().expect("operation command");
+                session.can_request(self.context, work, work.interactive())?;
             }
         }
         Ok(())
@@ -406,7 +444,8 @@ impl Client<'_> {
                 Action::UpdateMask(id, edit) => s.update(owner, *id, Update::Gradient(*edit))?,
                 Action::CancelOperation(id) => s.cancel_operation(owner, *id)?,
                 action => {
-                    let id = s.request(owner, action.work().expect("operation command"))?;
+                    let work = action.work().expect("operation command");
+                    let id = s.enqueue(owner, work, work.interactive())?;
                     let job = s.dispatch(id).expect("newly queued operation");
                     // The receiver can close between validation and handoff.
                     if worker.expect("validated worker").try_send(job).is_err() {
@@ -424,6 +463,10 @@ impl Client<'_> {
         }
         let state = self.query();
         Ok(Receipt {
+            result: match request.action {
+                Action::RequestResult(version) => Some(ResultKey { version, operation: operation.unwrap() }),
+                _ => None,
+            },
             session: state.session,
             id: request.id,
             revision: state.snapshot.revision,

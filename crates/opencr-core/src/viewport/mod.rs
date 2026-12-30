@@ -27,6 +27,7 @@ use crate::engine::{
 use crate::theme::LookExt;
 
 mod lifecycle;
+mod results;
 mod editing;
 mod gradient;
 mod compare;
@@ -587,6 +588,9 @@ impl Viewport {
         self.refit(shown);
         self.apply_denoise();
         self.state = State::Ready { label, size };
+        if self.monochrome {
+            self.register_result_workers(cx);
+        }
     }
 
     /// Noise reduction works on the sensor data, so a change develops the file again.

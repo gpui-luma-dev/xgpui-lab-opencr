@@ -483,6 +483,7 @@ impl Session {
     pub fn begin(&mut self, owner: ContextId, revision: u64, tool: Tool) -> Result<TransactionId, Rejection> {
         self.snapshot(owner).writable(revision)?;
         let target = self.tool_target(owner, tool)?;
+        self.operations.supersede_exact(owner);
         self.next_transaction += 1;
         let id = TransactionId(self.next_transaction);
         self.draft = Some(Draft { id, owner, target, tool, suspended: false, updates: 0, document: self.document });

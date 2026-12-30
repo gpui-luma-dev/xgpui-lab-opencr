@@ -48,9 +48,19 @@ pub fn render(develop: &Develop, view: &View) -> Result<Capture> {
 
 /// Submit now and hand the blocking GPU wait and color conversion to a worker.
 pub(crate) fn start(develop: &Develop, view: &View) -> Result<impl FnOnce() -> Result<Capture> + Send + 'static> {
+    start_with_levels(develop, view, Default::default())
+}
+
+pub(crate) fn start_with_levels(
+    develop: &Develop,
+    view: &View,
+    levels: super::levels::Levels,
+) -> Result<impl FnOnce() -> Result<Capture> + Send + 'static> {
     let [width, height] = view.viewport;
     anyhow::ensure!(width > 0 && height > 0, "the capture size must not be zero");
     let device = develop.device();
+    let limit = device.limits().max_texture_dimension_2d;
+    anyhow::ensure!(width <= limit && height <= limit, "capture exceeds GPU texture limit");
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("opencr capture"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -61,7 +71,7 @@ pub(crate) fn start(develop: &Develop, view: &View) -> Result<impl FnOnce() -> R
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let command = develop.encode_without_zones(&texture, view)?;
+    let command = develop.encode_without_zones(&texture, view, levels)?;
     let row = (width * 8).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("opencr capture readback"),
