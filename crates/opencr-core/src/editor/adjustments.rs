@@ -1,6 +1,6 @@
 //! Operations on the global curve and the document's single gradient mask.
 //! Apply deltas to the staged document so unrelated adjustments survive.
-use super::{Document, Rejection};
+use super::{Document, Field, Rejection};
 use crate::engine::{
     gradient::{GradientMask, Shape},
     levels::Handle,
@@ -22,6 +22,34 @@ pub enum MaskEdit {
     Rotation(f32),
     Feather(f32),
     Remove,
+}
+
+pub(super) fn validate_percent(value: i8) -> Result<(), Rejection> {
+    if !(-100..=100).contains(&value) {
+        return Err(Rejection::OutOfRange);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_mask(mask: GradientMask) -> Result<(), Rejection> {
+    MaskEdit::Shape(mask.shape).validate()?;
+    MaskEdit::Exposure(mask.exposure).validate()?;
+    for field in [
+        Field::Brightness,
+        Field::Whites,
+        Field::Highlights,
+        Field::Midtones,
+        Field::Shadows,
+        Field::Blacks,
+        Field::Contrast,
+        Field::Soft,
+        Field::Hard,
+        Field::AmplifyWhites,
+        Field::AmplifyBlacks,
+    ] {
+        validate_percent(field.value(mask.basic))?;
+    }
+    Ok(())
 }
 
 impl LevelEdit {

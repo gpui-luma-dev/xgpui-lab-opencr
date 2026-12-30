@@ -149,16 +149,21 @@ impl Viewport {
             return;
         }
         let state = self.editor_snapshot();
-        if !state.modified && !state.busy {
+        if self.editor.session().can_close_cleanly().is_ok() {
             self.try_close(ClosePolicy::IfClean, cx);
             return;
         }
         let generation = self.opening.generation;
         self.opening.prompting = true;
+        let detail = if !state.modified && !state.busy {
+            "A different version is being saved. Closing will discard the version on screen."
+        } else {
+            "Unsaved changes and any edit in progress will be lost."
+        };
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             "Discard edits to the current photo?",
-            Some("Unsaved changes and any edit in progress will be lost."),
+            Some(detail),
             &[gpui::PromptButton::Cancel("Cancel".into()), gpui::PromptButton::Other("Discard".into())],
             cx,
         );
@@ -244,6 +249,47 @@ mod tests {
                 v.prepared(1, "late.jpg".into(), Err(anyhow::anyhow!("obsolete")), cx);
                 assert!(v.opening.error.is_none());
             })
+        });
+    }
+
+    #[test]
+    fn replacement_after_undo_needs_discard_and_waits_for_the_pending_save() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| xgpui_luma::init(cx).unwrap());
+        let (view, cx) = app.add_window_view(|_, _| Viewport::new(crate::theme::default_look()));
+        cx.update(|window, cx| Viewport::observe_document(&view, window, cx));
+        let attempt = view.update(cx, |v, cx| {
+            v.install(photo(), cx);
+            v.apply_edit(Edit::Set(Field::Brightness, 42), cx);
+            let attempt = v
+                .with_editor(cx, |host| {
+                    let jobs = host.register_worker(Worker::Save);
+                    let file = Destination(42);
+                    let key = host.connect(ClientId(1), Grants { edit: true, destinations: vec![file] });
+                    host.client(key).unwrap().run(Action::Save(file)).unwrap();
+                    jobs.try_recv().unwrap().attempt
+                })
+                .unwrap();
+            v.history(crate::editor::Direction::Undo, cx);
+            assert!(!v.editor_snapshot().modified);
+            v.prepared(0, "next.jpg".into(), Ok(photo()), cx);
+            assert_eq!(v.editor_snapshot().lifecycle, Lifecycle::Ready);
+            attempt
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert_eq!(v.editor_snapshot().lifecycle, Lifecycle::Closing);
+            assert!(v.file_name().is_none());
+            v.with_editor(cx, |host| {
+                host.transition(|s| {
+                    assert!(s.begin_write(attempt));
+                    s.complete(attempt, Completion::Written)
+                })
+            })
+            .unwrap();
+            assert_eq!(v.file_name().unwrap().as_ref(), "next.jpg");
         });
     }
 

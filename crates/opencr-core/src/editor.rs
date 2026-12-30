@@ -113,10 +113,10 @@ impl Document {
         match edit {
             Edit::Levels(change) => change.apply(self),
             Edit::Mask(change) => change.apply(self),
-            Edit::Set(field, value) if (-100..=100).contains(&value) => {
+            Edit::Set(field, value) => {
+                adjustments::validate_percent(value)?;
                 self.change_basic(target, |basic| *field.slot(basic) = value)
             }
-            Edit::Set(..) => Err(Rejection::OutOfRange),
             Edit::ResetBrightness => self.change_basic(target, |basic| {
                 *basic = BasicAdjustments { contrast: basic.contrast, ..Default::default() };
             }),
@@ -304,17 +304,24 @@ impl Session {
         self.lifecycle
     }
 
+    pub(crate) fn can_close_cleanly(&self) -> Result<(), Rejection> {
+        if self.draft.is_some() {
+            return Err(Rejection::EditInProgress);
+        }
+        // Undo can return to the saved node while a write of another node
+        // is pending. Its success would move the save point during shutdown.
+        if self.node != self.saved || self.operations.saving_other_node(self.node) {
+            return Err(Rejection::UnsavedChanges);
+        }
+        Ok(())
+    }
+
     /// Only the embedding can authorize discarding changes. Accepted file jobs
     /// retain their pinned inputs and finish before the session becomes closed.
     pub fn close(&mut self, policy: ClosePolicy) -> Result<Lifecycle, Rejection> {
         if self.lifecycle == Lifecycle::Ready {
             if policy == ClosePolicy::IfClean {
-                if self.draft.is_some() {
-                    return Err(Rejection::EditInProgress);
-                }
-                if self.node != self.saved {
-                    return Err(Rejection::UnsavedChanges);
-                }
+                self.can_close_cleanly()?;
             }
             self.lifecycle = Lifecycle::Closing;
             self.draft = None;
@@ -515,6 +522,9 @@ impl Session {
         if self.draft.is_some() {
             return Err(Rejection::EditInProgress);
         }
+        if let Some(mask) = mask {
+            adjustments::validate_mask(mask)?;
+        }
         self.record(owner, "Mask", Document { mask, ..self.document });
         Ok(())
     }
@@ -592,7 +602,10 @@ impl Session {
             (Tool::Basic(field), Update::Value(v)) => doc.edit(draft.target, Edit::Set(field, v))?,
             (Tool::Levels, Update::Levels(levels)) => doc.levels = levels,
             (Tool::Levels, Update::Level(change)) => change.apply(&mut doc)?,
-            (Tool::Gradient | Tool::MaskSlider, Update::Mask(mask)) => doc.mask = Some(mask),
+            (Tool::Gradient | Tool::MaskSlider, Update::Mask(mask)) => {
+                adjustments::validate_mask(mask)?;
+                doc.mask = Some(mask);
+            }
             (Tool::Gradient | Tool::MaskSlider, Update::Gradient(change)) => {
                 if matches!(change, MaskEdit::Create(_) | MaskEdit::Remove) {
                     return Err(Rejection::WrongInteraction);

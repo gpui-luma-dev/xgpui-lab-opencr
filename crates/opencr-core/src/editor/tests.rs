@@ -176,3 +176,46 @@ fn evicted_save_point_cannot_alias_a_new_node() {
     assert!(oldest.undo.is_none());
     assert!(oldest.redo.is_some());
 }
+
+fn invalid_masks() -> [GradientMask; 5] {
+    use crate::engine::gradient::{Ellipse, Shape};
+    let mut basic = BasicAdjustments { brightness: -101, ..Default::default() };
+    let brightness = GradientMask { basic, ..Default::default() };
+    basic.brightness = 0;
+    basic.contrast.amplify_blacks = 101;
+    [
+        GradientMask { exposure: f32::NAN, ..Default::default() },
+        GradientMask { exposure: 12., ..Default::default() },
+        GradientMask { shape: Shape::Radial(Ellipse { radii: [0., 1.], ..Default::default() }), ..Default::default() },
+        brightness,
+        GradientMask { basic, ..Default::default() },
+    ]
+}
+
+#[test]
+fn whole_mask_replacement_rejects_invalid_values_without_history() {
+    let mut session = Session::default();
+    let before = session.snapshot(A);
+    for mask in invalid_masks() {
+        assert_eq!(session.replace_mask(A, Some(mask)), Err(Rejection::OutOfRange));
+        assert_eq!(session.snapshot(A), before);
+    }
+}
+
+#[test]
+fn whole_mask_updates_preserve_the_last_valid_draft_on_rejection() {
+    for tool in [Tool::Gradient, Tool::MaskSlider] {
+        let mut session = Session::default();
+        session.replace_mask(A, Some(GradientMask::default())).unwrap();
+        let id = session.begin(A, 1, tool).unwrap();
+        let valid = GradientMask { exposure: -5., ..Default::default() };
+        session.update(A, id, Update::Mask(valid)).unwrap();
+        let before = session.snapshot(A);
+        for mask in invalid_masks() {
+            assert_eq!(session.update(A, id, Update::Mask(mask)), Err(Rejection::OutOfRange));
+            assert_eq!(session.snapshot(A), before);
+        }
+        session.commit(A, id).unwrap();
+        assert_eq!(session.snapshot(A).committed.mask, Some(valid));
+    }
+}

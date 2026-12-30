@@ -135,6 +135,10 @@ impl Operations {
         self.resolve(Outcome::Cancelled, |op| op.work.destination().is_none());
     }
 
+    pub(super) fn saving_other_node(&self, current: NodeId) -> bool {
+        self.active.values().any(|op| matches!(op.work, Work::Save(_)) && op.input.node != current)
+    }
+
     pub(super) fn has_file(&self, owner: ContextId) -> bool {
         self.active.values().any(|op| op.owner == owner && op.work.destination().is_some())
     }

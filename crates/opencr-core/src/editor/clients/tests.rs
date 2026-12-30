@@ -587,3 +587,48 @@ fn close_cancels_replaceable_work_but_drains_accepted_files_and_reports_each_out
     assert_eq!(host.session().lifecycle(), Lifecycle::Closed);
     assert_eq!(host.transition(|s| s.complete(export, Completion::Written)), None);
 }
+
+#[test]
+fn clean_close_after_undo_checks_pending_save_nodes() {
+    let mut host = Host::default();
+    let saves = host.register_worker(Worker::Save);
+    let key = host.connect(A, full());
+    let mut client = host.client(key).unwrap();
+    client.run(set(10)).unwrap();
+    client.run(Action::Save(FILE)).unwrap();
+    let save = saves.try_recv().unwrap();
+    client.run(Action::History(Direction::Undo)).unwrap();
+    let before = client.query();
+    assert!(!before.snapshot.modified);
+    assert_eq!(host.close(ClosePolicy::IfClean), Err(Rejection::UnsavedChanges));
+    assert_eq!(host.client(key).unwrap().query(), before);
+
+    assert!(host.transition(|s| s.begin_write(save.attempt)));
+    assert_eq!(host.close(ClosePolicy::IfClean), Err(Rejection::UnsavedChanges));
+    host.transition(|s| s.complete(save.attempt, Completion::Written));
+    assert!(host.client(key).unwrap().query().snapshot.modified);
+    assert_eq!(host.close(ClosePolicy::IfClean), Err(Rejection::UnsavedChanges));
+    host.client(key).unwrap().run(Action::History(Direction::Redo)).unwrap();
+    assert_eq!(host.close(ClosePolicy::IfClean), Ok(Lifecycle::Closed));
+}
+
+#[test]
+fn clean_close_after_undo_allows_failed_saves_and_unrelated_exports() {
+    let mut host = Host::default();
+    let saves = host.register_worker(Worker::Save);
+    let exports = host.register_worker(Worker::Export);
+    let key = host.connect(A, Grants { edit: true, destinations: vec![FILE, Destination(43)] });
+    let mut client = host.client(key).unwrap();
+    client.run(set(10)).unwrap();
+    client.run(Action::Save(FILE)).unwrap();
+    client.run(Action::Export(Destination(43))).unwrap();
+    client.run(Action::History(Direction::Undo)).unwrap();
+    assert_eq!(host.close(ClosePolicy::IfClean), Err(Rejection::UnsavedChanges));
+    host.transition(|s| s.complete(saves.try_recv().unwrap().attempt, Completion::Failed(Failure::Worker)));
+    assert_eq!(host.close(ClosePolicy::IfClean), Ok(Lifecycle::Closing));
+    let export = exports.try_recv().unwrap();
+    assert!(host.transition(|s| s.begin_write(export.attempt)));
+    host.transition(|s| s.complete(export.attempt, Completion::Written));
+    assert_eq!(host.session().lifecycle(), Lifecycle::Closed);
+    assert!(!host.client(key).unwrap().query().snapshot.modified);
+}

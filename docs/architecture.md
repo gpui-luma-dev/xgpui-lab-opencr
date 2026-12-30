@@ -46,7 +46,7 @@ For example, Undo requires a ready session, an idle transaction, a preceding his
 
 BW Lab prepares the requested photo in the background while keeping the current editor usable. Only the latest open request can install a photo. A failed replacement leaves the current photo, filename, history and client connections intact. RAW preparation uses a separate GPU pipeline so a failed load cannot overwrite the displayed image. This temporarily requires resources for both photos.
 
-The trusted embedding calls `Host::close(ClosePolicy::IfClean)`. An active draft returns `EditInProgress` and a modified document returns `UnsavedChanges`. Either rejection leaves the session ready. BW Lab offers Cancel and Discard for replacement, window close and Quit. It rechecks the request, revision and draft before using `ClosePolicy::Discard`. To preserve changes, cancel the close. BW Lab has no file writer yet.
+The trusted embedding calls `Host::close(ClosePolicy::IfClean)`. An active draft returns `EditInProgress`. A modified document or a pending save of another history node returns `UnsavedChanges`. Undo can restore the saved node while a pending save could still move the save point. Either rejection leaves the session ready. Exports and saves of the current node can finish during shutdown. BW Lab offers Cancel and Discard for replacement, window close and Quit. It rechecks the request, revision and draft before using `ClosePolicy::Discard`. To preserve changes, cancel the close. BW Lab has no file writer yet.
 
 Snapshots and document events expose `Lifecycle`. Closing cancels drafts, previews, histograms and computed edits. Revision and idle waits end with `Disconnected`. New commands are rejected. Keep the host alive, advance deadlines and deliver worker updates while accepted saves and exports finish. Their waiters receive the actual outcome or time out independently. The final file completion moves the session to `Closed`. With no files pending, close returns `Closed` immediately. Repeated close requests are safe.
 
@@ -241,6 +241,8 @@ Headless hosts register `Worker::Preview` or `Worker::Histogram`. Compute from t
 Use `Action::Levels(LevelEdit::Move(handle, value))` for a normalized position from 0 to 1. The curve enforces the same spacing and ordering as a desktop drag. `LevelEdit::Reset` resets only the handles. Levels always apply to the photo.
 
 Use `Action::Mask(MaskEdit::Create(shape))` for a linear or radial mask. `Shape` changes the geometry while keeping local adjustments. `Exposure` accepts −5 to +5 EV and `Inverted` takes a boolean. Radial masks also support `Rotation` in degrees from −180 to +180 and `Feather` from 0 to 1. `Remove` clears the mask and returns affected clients to the photo. Creating a mask leaves selection unchanged. Select `Target::Gradient` explicitly to route basic adjustments to it.
+
+Whole masks submitted through `Session::replace_mask` and `Update::Mask` follow the same geometry, exposure and local adjustment limits as individual edits. Invalid masks leave history and the current draft unchanged.
 
 For one undo step, mix `Edit::Levels` and `Edit::Mask` with basic edits in `Action::Batch`. The batch target must match the client's current selection. For a live preview, start `BeginLevels` or `BeginMask` and pass the returned transaction ID to `UpdateLevels` or `UpdateMask`. Mask drafts require an existing mask. Create and remove masks outside the draft. The usual `Renew`, `Commit` and `Cancel` commands apply to both tools.
 
