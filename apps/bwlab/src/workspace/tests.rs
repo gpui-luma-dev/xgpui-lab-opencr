@@ -968,6 +968,24 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
 }
 
 #[test]
+fn mask_card_fits_the_panel_and_returns_to_the_picker() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    click(&mut cx, "mask-add-radial");
+    let panel = cx.debug_bounds("panel-masks").unwrap();
+    for id in ["mask-thumbnail", "mask-done", "mask-invert", "mask-hide", "mask-remove", "mask-rotation"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.), "{id}");
+        assert!(panel.contains(&bounds.origin) && panel.contains(&bounds.bottom_right()), "{id} {bounds:?}");
+    }
+    click(&mut cx, "mask-done");
+    assert!(cx.debug_bounds("mask-thumbnail").is_some());
+    click(&mut cx, "mask-remove");
+    assert!(cx.debug_bounds("mask-thumbnail").is_none());
+    assert!(cx.debug_bounds("mask-add").is_some() && cx.debug_bounds("mask-add-radial").is_some());
+}
+
+#[test]
 fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
     use opencr_core::engine::gradient::Shape;
     let (app, window) = start();

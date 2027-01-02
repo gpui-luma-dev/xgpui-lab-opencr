@@ -30,6 +30,7 @@ mod lifecycle;
 mod results;
 mod editing;
 mod gradient;
+pub use gradient::gradient_thumbnail;
 mod compare;
 mod histogram;
 mod jpeg;

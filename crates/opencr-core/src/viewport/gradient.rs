@@ -5,6 +5,21 @@ use super::*;
 use crate::editor::{InputRoute, MaskEdit, Target, Tool, Update};
 use crate::engine::gradient::{GradientMask, Shape, Ellipse};
 
+/// Sample the same coverage as the photo overlay, independent of tone edits.
+pub fn gradient_thumbnail(shape: Shape, inverted: bool, size: [u32; 2]) -> Arc<gpui::RenderImage> {
+    let mask = GradientMask { shape, inverted, ..Default::default() };
+    let ramp = crate::engine::gradient::Ramp::new(Some(mask), size);
+    let [w, h] = size.map(|n| n as f32);
+    let scale = 96. / w.max(h).max(1.);
+    let pixels =
+        image::RgbaImage::from_fn((w * scale).round().max(1.) as u32, (h * scale).round().max(1.) as u32, |x, y| {
+            let weight = ramp.weight((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+            let gray = (weight * 255.).round() as u8;
+            image::Rgba([gray, gray, gray, 255])
+        });
+    Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]))
+}
+
 const OVERLAY_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
@@ -250,5 +265,19 @@ impl Viewport {
             let rect = Bounds::new(p - point(px(6.), px(6.)), gpui::size(px(12.), px(12.)));
             window.paint_quad(gpui::quad(rect, px(6.), fill, px(2.), border, gpui::BorderStyle::Solid));
         }
+    }
+}
+
+#[test]
+fn thumbnail_preserves_aspect_and_inverts_coverage() {
+    let shape = Shape::Radial(Ellipse::default());
+    let normal = gradient_thumbnail(shape, false, [1200, 800]);
+    let inverted = gradient_thumbnail(shape, true, [1200, 800]);
+    let pixels = normal.as_bytes(0).unwrap();
+    assert_eq!(pixels.len(), 96 * 64 * 4);
+    assert_eq!(pixels[0], 0);
+    assert_eq!(pixels[(32 * 96 + 48) * 4], 255);
+    for (a, b) in pixels.chunks_exact(4).zip(inverted.as_bytes(0).unwrap().chunks_exact(4)) {
+        assert!((i32::from(a[0]) + i32::from(b[0]) - 255).abs() <= 1);
     }
 }
