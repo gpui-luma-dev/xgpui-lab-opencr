@@ -31,7 +31,6 @@ pub(super) struct Masks {
     hide: Entity<Button>,
     invert: Toggle,
     remove: Entity<Button>,
-    exposure: Slider,
     rotation: Slider,
     feather: Slider,
 }
@@ -151,10 +150,9 @@ impl Masks {
                 })
                 .spawn(cx)
         };
-        let exposure = slider("mask-exposure", -50.0..50.0, 0., |v| MaskEdit::Exposure(v / 10.));
         let rotation = slider("mask-rotation", -180.0..180.0, 0., MaskEdit::Rotation);
         let feather = slider("mask-feather", 0.0..100.0, 50., |v| MaskEdit::Feather(v / 100.));
-        Self { preview: None, linear, radial, edit, done, show, hide, invert, remove, exposure, rotation, feather }
+        Self { preview: None, linear, radial, edit, done, show, hide, invert, remove, rotation, feather }
     }
 
     pub fn sync(&mut self, enabled: bool, mask: Option<GradientMask>, size: Option<[u32; 2]>, cx: &mut App) {
@@ -184,7 +182,6 @@ impl Masks {
                 }
             })
         };
-        sync(&self.exposure, mask.exposure * 10.);
         if let Shape::Radial(e) = mask.shape {
             sync(&self.rotation, e.angle);
             sync(&self.feather, e.feather * 100.);
@@ -231,8 +228,8 @@ impl Masks {
         };
         let accent = look.resolve_role(radix::SemanticRole::Focus).hsla();
         let summary = match mask.shape {
-            Shape::Linear { .. } => format!("{:+.1} EV", mask.exposure),
-            Shape::Radial(e) => format!("Feather {:.0}%", e.feather * 100.),
+            Shape::Linear { .. } => None,
+            Shape::Radial(e) => Some(format!("Feather {:.0}%", e.feather * 100.)),
         };
         let header = div()
             .flex()
@@ -248,7 +245,9 @@ impl Masks {
                     .flex()
                     .flex_col()
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(px(11.)).text_color(chrome.muted_text).child(summary)),
+                    .when_some(summary, |col, summary| {
+                        col.child(div().text_size(px(11.)).text_color(chrome.muted_text).child(summary))
+                    }),
             )
             .child(if editing { self.done.clone() } else { self.edit.clone() });
         let actions = div()
@@ -270,7 +269,6 @@ impl Masks {
                 .child(header)
                 .child(actions),
         )
-        .child(row("mask-exposure", "Exposure", &self.exposure, format!("{:+.1} EV", mask.exposure)))
         .when_some(
             match mask.shape {
                 Shape::Radial(e) => Some(e),

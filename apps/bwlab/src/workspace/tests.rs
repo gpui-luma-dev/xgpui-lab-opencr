@@ -942,20 +942,21 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
     cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     assert!(endpoints(state(&mut cx).0.unwrap()).0[1] > 0.5);
-    let slider = cx.debug_bounds("mask-exposure").unwrap();
+    assert!(cx.debug_bounds("mask-exposure").is_none());
+    let slider = cx.debug_bounds("basic-brightness").unwrap();
     cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
     cx.run_until_parked();
-    assert!(state(&mut cx).0.unwrap().exposure > 0.);
-    let exposed = state(&mut cx);
+    assert!(state(&mut cx).0.unwrap().basic.brightness > 0);
+    let adjusted = state(&mut cx);
     click(&mut cx, "mask-show");
-    assert_eq!(state(&mut cx), exposed);
+    assert_eq!(state(&mut cx), adjusted);
     assert!(cx.debug_bounds("mask-hide").is_some());
     click(&mut cx, "mask-invert");
     let inverted = state(&mut cx).0.unwrap();
     assert!(inverted.inverted);
-    assert_eq!(inverted.shape, exposed.0.unwrap().shape);
+    assert_eq!(inverted.shape, adjusted.0.unwrap().shape);
     click(&mut cx, "mask-invert");
-    assert_eq!(state(&mut cx), exposed);
+    assert_eq!(state(&mut cx), adjusted);
     click(&mut cx, "mask-done");
     assert!(!state(&mut cx).1);
     click(&mut cx, "mask-show");
@@ -1028,7 +1029,7 @@ fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
                 let Shape::Radial(e) = mask.shape else {
                     panic!("expected radial gradient")
                 };
-                (e, mask.exposure, mask.inverted)
+                (e, mask.basic, mask.inverted)
             })
             .unwrap()
     };
@@ -1049,15 +1050,17 @@ fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
     drag(&mut cx, [0.7, 0.5], [0.8, 0.5]);
     let (moved, _, _) = state(&mut cx);
     assert!((moved.center[1] - 0.5).abs() < 0.01 && (moved.radii[0] - 0.3).abs() < 0.01, "{moved:?}");
-    for id in ["mask-feather", "mask-rotation", "mask-exposure"] {
+    for id in ["mask-feather", "mask-rotation", "basic-brightness"] {
         let slider = cx.debug_bounds(id).unwrap();
         cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
         cx.run_until_parked();
     }
-    let (e, ev, _) = state(&mut cx);
-    assert!(e.angle > 0. && e.feather > 0.5 && ev > 0., "{e:?} {ev}");
+    assert!(cx.debug_bounds("mask-exposure").is_none());
+    let (e, basic, _) = state(&mut cx);
+    assert!(e.angle > 0. && e.feather > 0.5, "{e:?}");
+    assert!(basic.brightness > 0);
     click(&mut cx, "mask-invert");
-    assert_eq!(state(&mut cx), (e, ev, true));
+    assert_eq!(state(&mut cx), (e, basic, true));
     click(&mut cx, "mask-done");
     click(&mut cx, "mask-remove");
     click(&mut cx, "mask-add");
@@ -1099,11 +1102,11 @@ fn gradient_editing_locks_the_photo_until_done() {
 }
 
 #[test]
-fn gradient_overlay_hides_on_exposure_and_tone_adjustments() {
+fn gradient_overlay_hides_on_tone_adjustments() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
-    for id in ["mask-feather", "mask-rotation", "mask-exposure", "basic-brightness", "contrast"] {
+    for id in ["mask-feather", "mask-rotation", "basic-brightness", "contrast"] {
         let slider = cx.debug_bounds(id).unwrap();
         cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
         cx.run_until_parked();
@@ -1131,7 +1134,7 @@ fn gradient_overlay_returns_only_after_the_last_adjustment() {
         app.executor().advance_clock(std::time::Duration::from_millis(ms));
         cx.run_until_parked();
     };
-    adjust(&mut cx, "mask-exposure");
+    adjust(&mut cx, "basic-blacks");
     wait(&mut cx, 300);
     adjust(&mut cx, "basic-brightness");
     wait(&mut cx, 300);
@@ -1242,11 +1245,11 @@ fn slider_drag_is_one_cancellable_history_entry() {
 fn lost_capture_discards_the_mask_preview_and_releases_the_writer() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
-    click(&mut cx, "mask-add");
+    click(&mut cx, "mask-add-radial");
     let state =
         |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
     let start = state(&mut cx);
-    let slider = cx.debug_bounds("mask-exposure").unwrap();
+    let slider = cx.debug_bounds("mask-feather").unwrap();
     let point = slider.center() + gpui::point(px(22.), px(0.));
     cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
