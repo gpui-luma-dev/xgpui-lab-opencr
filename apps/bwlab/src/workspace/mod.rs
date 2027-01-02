@@ -158,12 +158,13 @@ impl Workspace {
             let v = viewport.read(cx);
             let mask = v.adjustments().gradient_mask;
             let size = v.shown_size();
+            let visible = v.gradient_overlay_visible();
             let basic = v.active_basic();
             let enabled = v.desktop_can_edit();
             let state = v.editor_snapshot();
             this.controls.sync_history(state, cx);
             this.basic.sync(enabled, basic, cx);
-            this.masks.sync(enabled, mask, size, cx);
+            this.masks.sync(enabled, mask, size, visible, cx);
             cx.notify();
         })
         .detach();
@@ -487,6 +488,7 @@ impl Workspace {
             ThemeMode::Light => ThemeMode::Dark,
             ThemeMode::Dark => ThemeMode::Light,
         });
+        self.masks.sync_theme(&self.look);
         cx.bump_luma_theme_revision();
         self.viewport.update(cx, |_, cx| cx.notify());
         cx.notify();

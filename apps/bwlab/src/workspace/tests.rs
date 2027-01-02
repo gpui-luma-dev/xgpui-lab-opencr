@@ -986,9 +986,11 @@ fn mask_picker_has_full_width_rows_with_visible_names() {
     }
     click(&mut cx, "mask-add-name");
     assert!(cx.debug_bounds("mask-thumbnail").is_some());
-    assert!(cx.debug_bounds("mask-hide").unwrap().size.width > px(55.));
+    assert!(cx.debug_bounds("mask-hide").unwrap().size.width < px(45.));
     click(&mut cx, "mask-remove");
     click(&mut cx, "mask-add-radial-plus");
+    assert!(cx.debug_bounds("mask-rotation").is_none());
+    click(&mut cx, "mask-details");
     assert!(cx.debug_bounds("mask-rotation").is_some());
     click(&mut cx, "mask-hide");
     assert!(cx.debug_bounds("mask-remove").unwrap().right() <= cx.debug_bounds("mask-card").unwrap().right() - px(6.));
@@ -1000,12 +1002,23 @@ fn mask_card_fits_the_panel_and_returns_to_the_picker() {
     let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
     let panel = cx.debug_bounds("panel-masks").unwrap();
-    for id in ["mask-thumbnail", "mask-done", "mask-invert", "mask-hide", "mask-remove", "mask-rotation"] {
+    let card = cx.debug_bounds("mask-card").unwrap();
+    assert!(card.size.height <= px(80.));
+    assert!(cx.debug_bounds("mask-feather").is_none());
+    click(&mut cx, "mask-details");
+    assert!(cx.debug_bounds("mask-feather").is_some());
+    window
+        .update(&mut cx, |this, _, cx| {
+            use opencr_core::editor::{Edit, MaskEdit};
+            this.viewport.update(cx, |v, cx| v.apply_edit(Edit::Mask(MaskEdit::Feather(1.)), cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    click(&mut cx, "mask-details");
+    assert!(cx.debug_bounds("mask-rotation").is_none());
+    for id in ["mask-thumbnail", "mask-done", "mask-invert", "mask-hide", "mask-remove", "mask-details"] {
         let bounds = cx.debug_bounds(id).unwrap();
-        if id != "mask-rotation" {
-            let card = cx.debug_bounds("mask-card").unwrap();
-            assert!(bounds.right() <= card.right() - px(6.), "{id} {bounds:?} {card:?}");
-        }
+        assert!(bounds.right() <= card.right() - px(6.), "{id} {bounds:?} {card:?}");
         assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.), "{id}");
         assert!(panel.contains(&bounds.origin) && panel.contains(&bounds.bottom_right()), "{id} {bounds:?}");
     }
@@ -1022,6 +1035,7 @@ fn radial_mask_edits_geometry_and_keeps_adjustments_when_inverted() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
+    click(&mut cx, "mask-details");
     let state = |cx: &mut VisualTestContext| {
         window
             .update(cx, |this, _, cx| {
@@ -1106,6 +1120,7 @@ fn gradient_overlay_hides_on_tone_adjustments() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
+    click(&mut cx, "mask-details");
     for id in ["mask-feather", "mask-rotation", "basic-brightness", "contrast"] {
         let slider = cx.debug_bounds(id).unwrap();
         cx.simulate_click(slider.center() + gpui::point(slider.size.width * 0.25, px(0.)), Modifiers::default());
@@ -1246,6 +1261,7 @@ fn lost_capture_discards_the_mask_preview_and_releases_the_writer() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
     click(&mut cx, "mask-add-radial");
+    click(&mut cx, "mask-details");
     let state =
         |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
     let start = state(&mut cx);

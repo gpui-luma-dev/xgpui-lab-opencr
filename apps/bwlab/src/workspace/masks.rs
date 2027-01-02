@@ -8,17 +8,21 @@ use opencr_core::{
     viewport::{Viewport, gradient_thumbnail},
 };
 use xgpui_luma::{
-    controls::{button::Button, slider::Slider, toggle::Toggle},
-    infra::icon::lucide_icon,
+    controls::{button::Button, slider::Slider, toggle::Toggle, switch::Switch, tooltip::Tooltip},
+    infra::{icon::lucide_icon, attachments::TooltipEntityExt},
     prelude::HasPresenter,
     theme::LumaChrome,
 };
 use xgpui_luma_look_radix::{self as radix, Look};
-use super::{Workspace, controls::text_button};
+use super::{
+    Workspace,
+    controls::{text_button, icon_button},
+};
 
 struct Preview {
     key: (Shape, bool, [u32; 2]),
     image: Arc<RenderImage>,
+    coverage: u8,
 }
 
 pub(super) struct Masks {
@@ -27,8 +31,10 @@ pub(super) struct Masks {
     radial: Entity<Button>,
     edit: Entity<Button>,
     done: Entity<Button>,
-    show: Entity<Button>,
-    hide: Entity<Button>,
+    overlay: Switch,
+    blue: Look,
+    details: Entity<Button<u8>>,
+    expanded: bool,
     invert: Toggle,
     remove: Entity<Button>,
     rotation: Slider,
@@ -93,52 +99,92 @@ impl Masks {
         let linear = add("mask-add", "Linear gradient", "Drag to set direction", GradientMask::default().shape);
         let radial =
             add("mask-add-radial", "Radial gradient", "Drag to draw an oval", Shape::Radial(Ellipse::default()));
+        let blue = look.fork();
+        blue.set_palettes(radix::Accent::Blue, radix::Gray::Gray);
         let mut toggle = |id, label, active| {
-            text_button(id, label, look)
+            let palette = blue.clone();
+            text_button(id, label, &blue)
+                .content_only()
+                .role(xgpui_luma::controls::button_family::ButtonFamilyRole::Icon)
                 .size(radix::ButtonSize::One)
+                .content(move |model, _| {
+                    if active {
+                        return lucide_icon(Icon::Pencil, model.foreground(), 13.).into_any_element();
+                    }
+                    let color = palette.resolve_step(radix::ScaleFamily::Color, 9).hsla();
+                    div()
+                        .size(px(13.))
+                        .rounded_full()
+                        .bg(color.opacity(0.22))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(px(6.)).rounded_full().bg(color))
+                        .into_any_element()
+                })
                 .on_activate(cx, move |this: &mut Workspace, cx| {
                     this.viewport.update(cx, |v, cx| v.edit_gradient(active, cx));
                 })
                 .spawn(cx)
+                .tooltip(Tooltip::new(label), cx)
         };
-        let edit = toggle("mask-edit", "Edit", true);
-        let done = toggle("mask-done", "Done", false);
-        let mut overlay = |id, icon, visible| {
-            text_button(id, "Overlay", look)
-                .content(move |model, _| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(lucide_icon(icon, model.foreground(), 12.))
-                        .text_size(px(11.))
-                        .child(if visible { "Show" } else { "Hide" })
-                })
-                .size(radix::ButtonSize::One)
-                .on_activate(cx, move |this: &mut Workspace, cx| {
-                    this.viewport.update(cx, |v, cx| v.set_gradient_overlay(visible, cx));
-                })
-                .spawn(cx)
-        };
-        let show = overlay("mask-show", Icon::EyeOff, true);
-        let hide = overlay("mask-hide", Icon::Eye, false);
+        let edit = toggle("mask-edit", "Edit mask", true);
+        let done = toggle("mask-done", "Finish editing mask", false);
+        let overlay = radix::Switch::new("mask-overlay")
+            .look(&blue)
+            .size(radix::SwitchSize::One)
+            .aria_label("Show mask overlay")
+            .on_value_changed(cx, |this: &mut Workspace, visible, cx| {
+                this.viewport.update(cx, |v, cx| v.set_gradient_overlay(visible, cx));
+            })
+            .spawn(cx)
+            .tooltip(Tooltip::new("Show mask overlay"), cx);
+        let details = radix::Button::new("mask-details")
+            .typed(50u8)
+            .look(look)
+            .gray()
+            .outline()
+            .size(radix::ButtonSize::One)
+            .content(|model, _| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .child(lucide_icon(Icon::CircleDashed, model.foreground(), 12.))
+                    .child(format!("Feather {}%", model.data))
+            })
+            .on_activate(cx, |this: &mut Workspace, cx| {
+                this.masks.expanded = !this.masks.expanded;
+                cx.notify();
+            })
+            .spawn(cx)
+            .tooltip(Tooltip::new("Feather and rotation"), cx);
         let invert = radix::Toggle::new("mask-invert")
             .look(look)
             .size(radix::ButtonSize::One)
-            .accent()
-            .label("Invert")
+            .gray()
+            .content(|model, _| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .child(lucide_icon(Icon::Blend, model.foreground(), 12.))
+                    .child("Invert")
+            })
             .on_value_changed(cx, |this: &mut Workspace, inverted, cx| {
                 this.viewport.update(cx, |v, cx| {
                     v.apply_edit(Edit::Mask(MaskEdit::Inverted(inverted)), cx);
                 });
             })
             .spawn(cx);
-        let remove = text_button("mask-remove", "Remove", look)
-            .size(radix::ButtonSize::One)
+        let remove = icon_button("mask-remove", Icon::Trash, look)
             .on_activate(cx, |this: &mut Workspace, cx| {
                 this.viewport.update(cx, |v, cx| v.apply_edit(Edit::Mask(MaskEdit::Remove), cx));
             })
-            .spawn(cx);
+            .spawn(cx)
+            .tooltip(Tooltip::new("Remove mask"), cx);
         let mut slider = |id, range, initial, edit: fn(f32) -> MaskEdit| {
             radix::Slider::new(id)
                 .look(look)
@@ -152,18 +198,47 @@ impl Masks {
         };
         let rotation = slider("mask-rotation", -180.0..180.0, 0., MaskEdit::Rotation);
         let feather = slider("mask-feather", 0.0..100.0, 50., |v| MaskEdit::Feather(v / 100.));
-        Self { preview: None, linear, radial, edit, done, show, hide, invert, remove, rotation, feather }
+        Self {
+            preview: None,
+            linear,
+            radial,
+            edit,
+            done,
+            overlay,
+            blue,
+            details,
+            expanded: false,
+            invert,
+            remove,
+            rotation,
+            feather,
+        }
     }
 
-    pub fn sync(&mut self, enabled: bool, mask: Option<GradientMask>, size: Option<[u32; 2]>, cx: &mut App) {
+    pub fn sync(
+        &mut self,
+        enabled: bool,
+        mask: Option<GradientMask>,
+        size: Option<[u32; 2]>,
+        visible: bool,
+        cx: &mut App,
+    ) {
+        self.overlay.update(cx, |switch, cx| switch.set_data(visible, cx));
+        if !matches!(mask.map(|m| m.shape), Some(Shape::Radial(_))) {
+            self.expanded = false;
+        }
         let key = mask.zip(size).map(|(m, size)| (m.shape, m.inverted, size));
         if self.preview.as_ref().map(|p| p.key) != key {
             if let Some(previous) = self.preview.take() {
                 cx.drop_image(previous.image, None);
             }
-            self.preview = key.map(|(shape, inverted, size)| Preview {
-                key: (shape, inverted, size),
-                image: gradient_thumbnail(shape, inverted, size),
+            self.preview = key.map(|(shape, inverted, size)| {
+                let image = gradient_thumbnail(shape, inverted, size);
+                // Average the grayscale weights to estimate the selected area, including soft edges.
+                let pixels = image.as_bytes(0).unwrap();
+                let sum: u32 = pixels.chunks_exact(4).map(|p| u32::from(p[0])).sum();
+                let coverage = (100. * sum as f32 / (255. * (pixels.len() / 4) as f32)).round() as u8;
+                Preview { key: (shape, inverted, size), image, coverage }
             });
         }
         let mask = mask.unwrap_or_default();
@@ -185,10 +260,15 @@ impl Masks {
         if let Shape::Radial(e) = mask.shape {
             sync(&self.rotation, e.angle);
             sync(&self.feather, e.feather * 100.);
+            self.details.update(cx, |button, cx| button.set_data((e.feather * 100.).round() as u8, cx));
         }
     }
 
-    pub fn view(&self, chrome: &LumaChrome, look: &Look, v: &Viewport) -> impl IntoElement + use<> {
+    pub fn sync_theme(&self, look: &Look) {
+        self.blue.set_mode(look.mode());
+    }
+
+    pub fn view(&self, chrome: &LumaChrome, v: &Viewport) -> impl IntoElement + use<> {
         let body = div().flex().flex_col().gap(px(4.)).text_size(px(12.)).text_color(chrome.body_text);
         if !v.has_image() {
             return body.text_color(chrome.muted_text).child("Open a photo to add a mask.");
@@ -198,7 +278,7 @@ impl Masks {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .p(px(7.))
+                .p(px(6.))
                 .border_1()
                 .border_color(chrome.border)
                 .rounded(px(super::style::RADIUS))
@@ -213,8 +293,8 @@ impl Masks {
         };
         let editing = v.gradient_active();
         let title = match mask.shape {
-            Shape::Linear { .. } => "Linear gradient",
-            Shape::Radial(_) => "Radial gradient",
+            Shape::Linear { .. } => "Linear Mask",
+            Shape::Radial(_) => "Radial Mask",
         };
         let row = |id: &'static str, label: &'static str, slider: &Slider, value: String| {
             div()
@@ -226,15 +306,14 @@ impl Masks {
                 .child(div().debug_selector(move || id.into()).flex_1().min_w_0().child(slider.clone()))
                 .child(div().w(px(54.)).text_right().child(value))
         };
-        let accent = look.resolve_role(radix::SemanticRole::Focus).hsla();
-        let summary = match mask.shape {
-            Shape::Linear { .. } => None,
-            Shape::Radial(e) => Some(format!("Feather {:.0}%", e.feather * 100.)),
-        };
+        let accent = self.blue.resolve_step(radix::ScaleFamily::Color, 9).hsla();
+        let status = if editing { "Edit" } else { "Mask" };
+        let summary = self.preview.as_ref().map(|p| format!("{status} · {}%", p.coverage));
+        let visible = v.gradient_overlay_visible();
         let header = div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(5.))
             .when_some(self.preview.as_ref(), |row, p| {
                 row.child(thumbnail(&p.image).debug_selector(|| "mask-thumbnail".into()))
             })
@@ -244,34 +323,44 @@ impl Masks {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .line_height(px(15.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
                     .when_some(summary, |col, summary| {
                         col.child(div().text_size(px(11.)).text_color(chrome.muted_text).child(summary))
                     }),
             )
-            .child(if editing { self.done.clone() } else { self.edit.clone() });
+            .child(if editing { self.done.clone() } else { self.edit.clone() })
+            .child(
+                div()
+                    .debug_selector(move || {
+                        if visible {
+                            "mask-hide".into()
+                        } else {
+                            "mask-show".into()
+                        }
+                    })
+                    .child(self.overlay.clone()),
+            );
         let actions = div()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .child(div().debug_selector(|| "mask-invert".into()).child(self.invert.clone()))
-            .child(if v.gradient_overlay_visible() {
-                self.hide.clone()
-            } else {
-                self.show.clone()
-            })
+            .gap(px(2.))
             .justify_between()
+            .child(div().debug_selector(|| "mask-invert".into()).child(self.invert.clone()))
+            .when(matches!(mask.shape, Shape::Radial(_)), |row| {
+                row.child(div().debug_selector(|| "mask-details".into()).child(self.details.clone()))
+            })
             .child(self.remove.clone());
         body.child(
             card()
                 .debug_selector(|| "mask-card".into())
-                .when(editing, |c| c.border_color(accent).bg(accent.opacity(0.08)))
+                .when(editing, |c| c.border_color(accent.opacity(0.65)).bg(accent.opacity(0.10)))
                 .child(header)
                 .child(actions),
         )
         .when_some(
             match mask.shape {
-                Shape::Radial(e) => Some(e),
+                Shape::Radial(e) if self.expanded => Some(e),
                 _ => None,
             },
             |body, e| {
