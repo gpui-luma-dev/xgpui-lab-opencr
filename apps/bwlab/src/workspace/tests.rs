@@ -968,6 +968,32 @@ fn linear_mask_can_be_drawn_inverted_and_removed() {
 }
 
 #[test]
+fn mask_picker_has_full_width_rows_with_visible_names() {
+    let (app, window) = start();
+    let mut cx = gradient_workspace(&app, window);
+    let panel = cx.debug_bounds("panel-masks").unwrap();
+    for (id, name, plus) in [
+        ("mask-add", "mask-add-name", "mask-add-plus"),
+        ("mask-add-radial", "mask-add-radial-name", "mask-add-radial-plus"),
+    ] {
+        let row = cx.debug_bounds(id).unwrap();
+        assert!(row.size.width >= panel.size.width - px(28.), "{id} {row:?}");
+        let name = cx.debug_bounds(name).unwrap();
+        let plus = cx.debug_bounds(plus).unwrap();
+        assert!(name.size.width > px(60.) && name.right() < plus.left());
+        assert!(row.contains(&name.origin) && row.contains(&plus.bottom_right()));
+    }
+    click(&mut cx, "mask-add-name");
+    assert!(cx.debug_bounds("mask-thumbnail").is_some());
+    assert!(cx.debug_bounds("mask-hide").unwrap().size.width > px(55.));
+    click(&mut cx, "mask-remove");
+    click(&mut cx, "mask-add-radial-plus");
+    assert!(cx.debug_bounds("mask-rotation").is_some());
+    click(&mut cx, "mask-hide");
+    assert!(cx.debug_bounds("mask-remove").unwrap().right() <= cx.debug_bounds("mask-card").unwrap().right() - px(6.));
+}
+
+#[test]
 fn mask_card_fits_the_panel_and_returns_to_the_picker() {
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
@@ -975,6 +1001,10 @@ fn mask_card_fits_the_panel_and_returns_to_the_picker() {
     let panel = cx.debug_bounds("panel-masks").unwrap();
     for id in ["mask-thumbnail", "mask-done", "mask-invert", "mask-hide", "mask-remove", "mask-rotation"] {
         let bounds = cx.debug_bounds(id).unwrap();
+        if id != "mask-rotation" {
+            let card = cx.debug_bounds("mask-card").unwrap();
+            assert!(bounds.right() <= card.right() - px(6.), "{id} {bounds:?} {card:?}");
+        }
         assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.), "{id}");
         assert!(panel.contains(&bounds.origin) && panel.contains(&bounds.bottom_right()), "{id} {bounds:?}");
     }

@@ -9,6 +9,7 @@ use opencr_core::{
 };
 use xgpui_luma::{
     controls::{button::Button, slider::Slider, toggle::Toggle},
+    infra::icon::lucide_icon,
     prelude::HasPresenter,
     theme::LumaChrome,
 };
@@ -22,7 +23,6 @@ struct Preview {
 
 pub(super) struct Masks {
     preview: Option<Preview>,
-    examples: [Arc<RenderImage>; 2],
     linear: Entity<Button>,
     radial: Entity<Button>,
     edit: Entity<Button>,
@@ -36,11 +36,53 @@ pub(super) struct Masks {
     feather: Slider,
 }
 
+fn thumbnail(image: &Arc<RenderImage>) -> gpui::Img {
+    gpui::img(image.clone())
+        .w(px(44.))
+        .h(px(30.))
+        .rounded(px(4.))
+        .bg(gpui::black())
+        .object_fit(gpui::ObjectFit::Contain)
+}
+
 impl Masks {
     pub fn new(look: &Look, cx: &mut Context<Workspace>) -> Self {
-        let mut add = |id, label, shape| {
+        let mut add = |id: &'static str, label: &'static str, hint: &'static str, shape| {
+            let image = gradient_thumbnail(shape, false, [96, 64]);
             text_button(id, label, look)
-                .icon(Icon::Plus)
+                .face_height(50.)
+                .with_template_modifier(|root, _| root.w_full())
+                .content(move |model, _| {
+                    let color = model.foreground();
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .gap(px(9.))
+                        .text_color(color)
+                        .child(thumbnail(&image))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .line_height(px(16.))
+                                .child(
+                                    div()
+                                        .debug_selector(move || format!("{id}-name"))
+                                        .text_size(px(12.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(label),
+                                )
+                                .child(div().text_size(px(11.)).text_color(color.opacity(0.72)).child(hint)),
+                        )
+                        .child(div().debug_selector(move || format!("{id}-plus")).child(lucide_icon(
+                            Icon::Plus,
+                            color,
+                            14.,
+                        )))
+                })
                 .on_activate(cx, move |this: &mut Workspace, cx| {
                     this.viewport.update(cx, |v, cx| {
                         v.apply_edit(Edit::Mask(MaskEdit::Create(shape)), cx);
@@ -49,12 +91,12 @@ impl Masks {
                 })
                 .spawn(cx)
         };
-        let shapes = [GradientMask::default().shape, Shape::Radial(Ellipse::default())];
-        let examples = shapes.map(|shape| gradient_thumbnail(shape, false, [96, 64]));
-        let linear = add("mask-add", "Linear gradient", shapes[0]);
-        let radial = add("mask-add-radial", "Radial gradient", shapes[1]);
+        let linear = add("mask-add", "Linear gradient", "Drag to set direction", GradientMask::default().shape);
+        let radial =
+            add("mask-add-radial", "Radial gradient", "Drag to draw an oval", Shape::Radial(Ellipse::default()));
         let mut toggle = |id, label, active| {
             text_button(id, label, look)
+                .size(radix::ButtonSize::One)
                 .on_activate(cx, move |this: &mut Workspace, cx| {
                     this.viewport.update(cx, |v, cx| v.edit_gradient(active, cx));
                 })
@@ -64,7 +106,15 @@ impl Masks {
         let done = toggle("mask-done", "Done", false);
         let mut overlay = |id, icon, visible| {
             text_button(id, "Overlay", look)
-                .icon(icon)
+                .content(move |model, _| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(lucide_icon(icon, model.foreground(), 12.))
+                        .text_size(px(11.))
+                        .child(if visible { "Show" } else { "Hide" })
+                })
                 .size(radix::ButtonSize::One)
                 .on_activate(cx, move |this: &mut Workspace, cx| {
                     this.viewport.update(cx, |v, cx| v.set_gradient_overlay(visible, cx));
@@ -104,21 +154,7 @@ impl Masks {
         let exposure = slider("mask-exposure", -50.0..50.0, 0., |v| MaskEdit::Exposure(v / 10.));
         let rotation = slider("mask-rotation", -180.0..180.0, 0., MaskEdit::Rotation);
         let feather = slider("mask-feather", 0.0..100.0, 50., |v| MaskEdit::Feather(v / 100.));
-        Self {
-            preview: None,
-            examples,
-            linear,
-            radial,
-            edit,
-            done,
-            show,
-            hide,
-            invert,
-            remove,
-            exposure,
-            rotation,
-            feather,
-        }
+        Self { preview: None, linear, radial, edit, done, show, hide, invert, remove, exposure, rotation, feather }
     }
 
     pub fn sync(&mut self, enabled: bool, mask: Option<GradientMask>, size: Option<[u32; 2]>, cx: &mut App) {
@@ -160,14 +196,6 @@ impl Masks {
         if !v.has_image() {
             return body.text_color(chrome.muted_text).child("Open a photo to add a mask.");
         }
-        let thumbnail = |image: &Arc<RenderImage>| {
-            gpui::img(image.clone())
-                .w(px(48.))
-                .h(px(32.))
-                .rounded(px(4.))
-                .bg(gpui::black())
-                .object_fit(gpui::ObjectFit::Contain)
-        };
         let card = || {
             div()
                 .flex()
@@ -180,11 +208,11 @@ impl Masks {
                 .bg(chrome.content_background)
         };
         let Some(mask) = v.adjustments().gradient_mask else {
-            return body.gap(px(8.)).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Add a mask")).children(
-                self.examples.iter().zip([&self.linear, &self.radial]).map(|(image, button)| {
-                    card().flex_row().items_center().gap(px(10.)).child(thumbnail(image)).child(button.clone())
-                }),
-            );
+            return body
+                .gap(px(6.))
+                .child(div().text_color(chrome.muted_text).child("Add a mask"))
+                .child(self.linear.clone())
+                .child(self.radial.clone());
         };
         let editing = v.gradient_active();
         let title = match mask.shape {
@@ -233,10 +261,11 @@ impl Masks {
             } else {
                 self.show.clone()
             })
-            .child(div().flex_1())
+            .justify_between()
             .child(self.remove.clone());
         body.child(
             card()
+                .debug_selector(|| "mask-card".into())
                 .when(editing, |c| c.border_color(accent).bg(accent.opacity(0.08)))
                 .child(header)
                 .child(actions),
