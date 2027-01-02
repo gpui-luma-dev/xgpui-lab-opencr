@@ -48,7 +48,8 @@ pub(super) struct Masks {
     radial: Entity<Button>,
     edit: Entity<Button>,
     done: Entity<Button>,
-    overlay: Toggle,
+    show: Entity<Button>,
+    hide: Entity<Button>,
     blue: Look,
     details: Entity<Button<u8>>,
     expanded: bool,
@@ -199,19 +200,16 @@ impl Masks {
         };
         let edit = toggle("mask-edit", "Edit mask", true);
         let done = toggle("mask-done", "Finish editing mask", false);
-        let overlay = radix::Toggle::new("mask-overlay")
-            .look(&blue)
-            .size(radix::ButtonSize::One)
-            .accent()
-            .content(|model, _| {
-                let icon = if model.data.selected { Icon::Eye } else { Icon::EyeOff };
-                lucide_icon(icon, model.foreground(), 14.)
-            })
-            .on_value_changed(cx, |this: &mut Workspace, visible, cx| {
-                this.viewport.update(cx, |v, cx| v.set_gradient_overlay(visible, cx));
-            })
-            .spawn(cx)
-            .tooltip(Tooltip::new("Show or hide mask overlay"), cx);
+        let mut overlay = |id, icon, visible, label: &'static str| {
+            icon_button(id, icon, look)
+                .on_activate(cx, move |this: &mut Workspace, cx| {
+                    this.viewport.update(cx, |v, cx| v.set_gradient_overlay(visible, cx));
+                })
+                .spawn(cx)
+                .tooltip(Tooltip::new(label), cx)
+        };
+        let show = overlay("mask-show", Icon::EyeOff, true, "Show mask overlay");
+        let hide = overlay("mask-hide", Icon::Eye, false, "Hide mask overlay");
         let details = radix::Button::new("mask-details")
             .typed(50u8)
             .look(look)
@@ -280,7 +278,8 @@ impl Masks {
             radial,
             edit,
             done,
-            overlay,
+            show,
+            hide,
             blue,
             details,
             expanded: false,
@@ -297,10 +296,8 @@ impl Masks {
         layers: GradientLayers,
         mask: Option<GradientMask>,
         size: Option<[u32; 2]>,
-        visible: bool,
         cx: &mut App,
     ) {
-        self.overlay.update(cx, |toggle, cx| toggle.set_data(visible, cx));
         if self.selected != layers.selected() || !matches!(mask.map(|m| m.shape), Some(Shape::Radial(_))) {
             self.expanded = false;
         }
@@ -429,17 +426,7 @@ impl Masks {
                         }),
                 )
                 .child(if editing { self.done.clone() } else { self.edit.clone() })
-                .child(
-                    div()
-                        .debug_selector(move || {
-                            if visible {
-                                "mask-hide".into()
-                            } else {
-                                "mask-show".into()
-                            }
-                        })
-                        .child(self.overlay.clone()),
-                );
+                .child(if visible { self.hide.clone() } else { self.show.clone() });
             let actions = div()
                 .flex()
                 .items_center()

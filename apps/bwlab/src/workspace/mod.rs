@@ -167,13 +167,12 @@ impl Workspace {
             let v = viewport.read(cx);
             let adjust = v.adjustments();
             let size = v.shown_size();
-            let visible = v.gradient_overlay_visible();
             let basic = v.active_basic();
             let enabled = v.desktop_can_edit();
             let state = v.editor_snapshot();
             this.controls.sync_history(state, cx);
             this.basic.sync(enabled, basic, cx);
-            this.masks.sync(enabled, adjust.gradient_layers, adjust.gradient_mask, size, visible, cx);
+            this.masks.sync(enabled, adjust.gradient_layers, adjust.gradient_mask, size, cx);
             cx.notify();
         })
         .detach();
@@ -196,7 +195,7 @@ impl Workspace {
         .detach();
         let mut masks = masks::Masks::new(&look, cx);
         let adjust = viewport.read(cx).adjustments();
-        masks.sync(false, adjust.gradient_layers, adjust.gradient_mask, None, false, cx);
+        masks.sync(false, adjust.gradient_layers, adjust.gradient_mask, None, cx);
         let workspace = Self {
             masks,
             basic: basic::Basic::new(&look, cx),
