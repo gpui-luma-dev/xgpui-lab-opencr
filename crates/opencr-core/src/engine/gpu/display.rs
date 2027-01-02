@@ -46,7 +46,8 @@ pub(super) struct ViewParams {
     pub(super) targets: [[f32; 4]; TARGET_STRIDE * (MAX_TARGETS + 1)],
     pub(super) target_info: [f32; 4],
     pub(super) display_to_lms: [[f32; 4]; 3],
-    gradient: crate::engine::gradient::Ramp,
+    gradients: [crate::engine::gradient::Ramp; crate::engine::gradient::MASK_SLOTS],
+    selected_gradient: [u32; 4],
     levels: [[f32; 4]; 64],
 }
 
@@ -317,7 +318,11 @@ impl Develop {
                 ]
             },
             display_to_lms: color::wgsl_matrix(mask::display_to_lms())?,
-            gradient: crate::engine::gradient::Ramp::project(adjust.gradient_mask, frame.size, |p| frame.source(p)),
+            gradients: adjust
+                .gradient_layers
+                .ordered(adjust.gradient_mask)
+                .map(|mask| crate::engine::gradient::Ramp::project(mask, frame.size, |p| frame.source(p))),
+            selected_gradient: [adjust.gradient_layers.selected() as u32, 0, 0, 0],
             levels: [[0.; 4]; 64],
         })
     }

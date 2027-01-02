@@ -52,8 +52,8 @@ impl PanelId {
         Self::Levels,
         Self::Adjustments,
     ];
-    const STARTING: [Self; 5] =
-        [Self::OriginalImage, Self::Histogram, Self::ZoneSystem, Self::Levels, Self::Adjustments];
+    const STARTING: [Self; 6] =
+        [Self::Masks, Self::OriginalImage, Self::Histogram, Self::ZoneSystem, Self::Levels, Self::Adjustments];
 
     pub fn key(self) -> String {
         match self {
@@ -122,7 +122,8 @@ impl PanelId {
     /// The height outside a dock. When docked, Adjustments fills the remaining space.
     fn height(self) -> f32 {
         match self {
-            Self::Masks | Self::Filters | Self::Presets | Self::History | Self::OriginalImage | Self::Blank(_) => 240.0,
+            Self::Masks => 306.,
+            Self::Filters | Self::Presets | Self::History | Self::OriginalImage | Self::Blank(_) => 240.0,
             Self::Histogram | Self::Sensitivity => 160.0,
             Self::ZoneSystem => 252.0,
             Self::Loupe => 300.0,
@@ -481,11 +482,12 @@ mod tests {
     fn the_starting_panels_fit_their_columns() {
         let layout = Layout::default();
         use PanelId::*;
-        assert_eq!(layout.members(Some(Side::Left)).collect::<Vec<_>>(), [OriginalImage, Histogram, ZoneSystem]);
+        assert_eq!(layout.members(Some(Side::Left)).collect::<Vec<_>>(), [Masks, OriginalImage, Histogram, ZoneSystem]);
         assert_eq!(layout.members(Some(Side::Right)).collect::<Vec<_>>(), [Levels, Adjustments]);
+        let area = [1400., 1100.];
         for id in PanelId::STARTING {
-            let panel = rect(&layout, id);
-            assert!(panel.height > HEADER && panel.y + panel.height <= AREA[1] - GAP);
+            let panel = layout.rect(id, area).unwrap();
+            assert!(panel.height > HEADER && panel.y + panel.height <= area[1] - GAP);
         }
     }
 

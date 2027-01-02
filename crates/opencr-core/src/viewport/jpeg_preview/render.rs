@@ -48,6 +48,7 @@ impl Request {
             });
             let table = Tones::table(self.levels);
             let ramp = crate::engine::gradient::Ramp::new(self.mask, [width, height]);
+            let ramps = self.layers.ramps(self.mask, [width, height]);
             let step = [
                 self.extent[0] as f32 / w as f32 / self.camera.zoom,
                 self.extent[1] as f32 / h as f32 / self.camera.zoom,
@@ -59,8 +60,10 @@ impl Request {
                 if self.mask.is_some() {
                     let x = self.camera.center[0] + ((i as u32 % w) as f32 + 0.5 - w as f32 * 0.5) * step[0];
                     let y = self.camera.center[1] + ((i as u32 / w) as f32 + 0.5 - h as f32 * 0.5) * step[1];
-                    weight = ramp.weight(x, y);
-                    gray = table[Tones::adjusted_index(index, &ramp, weight)];
+                    if self.preview {
+                        weight = ramp.weight(x, y);
+                    }
+                    gray = table[Tones::adjusted_index(index, &ramps, x, y)];
                 }
                 if self.preview {
                     let alpha = weight * 0.55;

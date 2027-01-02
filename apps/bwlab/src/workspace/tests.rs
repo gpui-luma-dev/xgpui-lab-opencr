@@ -12,13 +12,21 @@ use crate::layout::{EDGE, HEADER, LEFT_COLUMN, Place, RIGHT_COLUMN};
 
 /// A workspace with the app's keys bound, in a test app.
 fn start() -> (TestAppContext, WindowHandle<Workspace>) {
+    start_with_examples(false)
+}
+
+fn start_with_examples(examples: bool) -> (TestAppContext, WindowHandle<Workspace>) {
     let app = TestAppContext::single();
     let window = app.update(|cx| {
         xgpui_luma::init(cx).unwrap();
         xgpui_luma::focus::bind_default_focus_keys(cx);
         xgpui_luma::key_handling::bind_default_control_keys(cx);
         bind_keys(cx);
-        open(cx, None).unwrap()
+        if examples {
+            open(cx, None).unwrap()
+        } else {
+            open_with_masks(cx, None, Default::default()).unwrap()
+        }
     });
     (app, window)
 }
@@ -561,16 +569,24 @@ fn fitted_photos_stay_centered_in_the_application_window() {
 fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
     let (app, window) = start();
     let mut cx = visual(&app, window);
+    cx.simulate_resize(size(px(1400.), px(1150.)));
+    cx.run_until_parked();
     let photo = cx.debug_bounds("photo").unwrap();
-    for panel in ["panel-original-image", "panel-histogram", "panel-zone-system", "panel-levels", "panel-adjustments"] {
+    for panel in [
+        "panel-masks",
+        "panel-original-image",
+        "panel-histogram",
+        "panel-zone-system",
+        "panel-levels",
+        "panel-adjustments",
+    ] {
         let bounds = cx.debug_bounds(panel).unwrap();
-        assert!(bounds.size.height > px(HEADER) && bounds.bottom() <= px(900.), "{panel} {bounds:?}");
+        assert!(bounds.size.height > px(HEADER) && bounds.bottom() <= px(1150.), "{panel} {bounds:?}");
     }
     for (item, panel) in [
         ("menu-row-filters", "panel-filters"),
         ("menu-row-presets", "panel-presets"),
         ("menu-row-history", "panel-history"),
-        ("menu-row-masks", "panel-masks"),
         ("menu-row-loupe", "panel-loupe"),
         ("menu-row-sensitivity", "panel-sensitivity"),
     ] {
@@ -581,7 +597,7 @@ fn named_stubs_toggle_from_the_panels_menu_and_reset_to_the_starting_layout() {
         cx.update(|window, app| window.simulate_next_frame(app));
         cx.run_until_parked();
         let bounds = cx.debug_bounds(panel).unwrap();
-        assert!(bounds.top() >= px(TOP_BAR) && bounds.bottom() <= px(900.0), "{panel} {bounds:?}");
+        assert!(bounds.top() >= px(TOP_BAR) && bounds.bottom() <= px(1150.0), "{panel} {bounds:?}");
     }
     assert!(cx.debug_bounds("presets-tray").is_none());
     assert_eq!(cx.debug_bounds("photo").unwrap(), photo);
@@ -610,6 +626,7 @@ fn zone_system_shares_the_photo_and_fits_the_narrow_dock() {
     use opencr_core::tools::Channel;
     let (app, window) = start();
     let mut cx = visual(&app, window);
+    click(&mut cx, "masks-collapse");
     let state = |cx: &mut VisualTestContext| {
         window
             .update(cx, |this, _, cx| {
@@ -1384,4 +1401,55 @@ fn closing_the_window_waits_for_an_accepted_write() {
     });
     app.run_until_parked();
     assert!(app.windows().is_empty());
+}
+
+#[test]
+fn startup_masks_keep_edits_and_order_across_selection_removal_and_undo() {
+    let (app, window) = start_with_examples(true);
+    let mut cx = visual(&app, window);
+    let panel = cx.debug_bounds("panel-masks").unwrap();
+    for id in ["mask-select-0", "mask-select-1", "mask-select-2"] {
+        assert!(panel.contains(&cx.debug_bounds(id).unwrap().center()));
+    }
+    window
+        .update(&mut cx, |this, _, cx| {
+            this.viewport.update(cx, |v, cx| {
+                v.pretend_image([1200, 800]);
+                cx.notify()
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let state =
+        |cx: &mut VisualTestContext| window.update(cx, |this, _, cx| this.viewport.read(cx).editor_snapshot()).unwrap();
+    let masks = |cx: &mut VisualTestContext| {
+        let doc = state(cx).committed;
+        doc.layers.ordered(doc.mask)
+    };
+    let initial = masks(&mut cx);
+    assert_eq!(initial, masks::examples());
+    click(&mut cx, "mask-select-1");
+    assert!(!state(&mut cx).modified && state(&mut cx).undo.is_none());
+    click(&mut cx, "mask-invert");
+    click(&mut cx, "mask-select-2");
+    click(&mut cx, "mask-details");
+    assert!(panel.contains(&cx.debug_bounds("mask-rotation").unwrap().bottom_right()));
+    let slider = cx.debug_bounds("mask-feather").unwrap();
+    cx.simulate_click(slider.center() - gpui::point(px(22.), px(0.)), Modifiers::default());
+    cx.run_until_parked();
+    let edited = masks(&mut cx);
+    assert_eq!(edited[0], initial[0]);
+    assert!(edited[1].unwrap().inverted);
+    assert_ne!(edited[2], initial[2]);
+    click(&mut cx, "mask-select-0");
+    click(&mut cx, "mask-done");
+    click(&mut cx, "mask-select-1");
+    assert_eq!(masks(&mut cx), edited);
+    click(&mut cx, "mask-remove");
+    assert_eq!(masks(&mut cx), [edited[0], None, edited[2]]);
+    click(&mut cx, "undo");
+    assert_eq!(masks(&mut cx), edited);
+    click(&mut cx, "redo");
+    click(&mut cx, "mask-more-linear");
+    assert_eq!(masks(&mut cx), [edited[0], initial[1], edited[2]]);
 }

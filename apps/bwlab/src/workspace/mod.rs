@@ -70,6 +70,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub(crate) fn open(cx: &mut App, path: Option<PathBuf>) -> anyhow::Result<WindowHandle<Workspace>> {
+    open_with_masks(cx, path, masks::examples())
+}
+
+fn open_with_masks(
+    cx: &mut App,
+    path: Option<PathBuf>,
+    initial: masks::Slots,
+) -> anyhow::Result<WindowHandle<Workspace>> {
     let of = |[width, height]: [f32; 2]| size(px(width), px(height));
     let bounds = Bounds::centered(None, of(WINDOW_SIZE), cx);
     let window = cx.open_window(
@@ -78,7 +86,7 @@ pub(crate) fn open(cx: &mut App, path: Option<PathBuf>) -> anyhow::Result<Window
             window_min_size: Some(of(MIN_WINDOW_SIZE)),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| Workspace::new(window, cx)),
+        |window, cx| cx.new(|cx| Workspace::new(window, initial, cx)),
     )?;
     if let Some(path) = path {
         window.update(cx, |workspace, _, cx| workspace.open_path(path, cx))?;
@@ -131,13 +139,14 @@ fn toggle_screen_cover(window: &mut Window) {
 }
 
 impl Workspace {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, initial: masks::Slots, cx: &mut Context<Self>) -> Self {
         let look = style::look(ThemeMode::Dark);
         let focus_scope = cx.focus_handle();
         window.focus(&focus_scope, cx);
         let _ = window.set_color_mode(gpui::WindowColorMode::WideGamutSdr);
         let viewport = cx.new(|_| {
             Viewport::new(look.clone())
+                .with_initial_masks(initial)
                 .with_locked_center()
                 .with_jpeg_support()
                 .with_monochrome_default()
@@ -156,7 +165,7 @@ impl Workspace {
         });
         cx.observe(&viewport, |this, viewport, cx| {
             let v = viewport.read(cx);
-            let mask = v.adjustments().gradient_mask;
+            let adjust = v.adjustments();
             let size = v.shown_size();
             let visible = v.gradient_overlay_visible();
             let basic = v.active_basic();
@@ -164,7 +173,7 @@ impl Workspace {
             let state = v.editor_snapshot();
             this.controls.sync_history(state, cx);
             this.basic.sync(enabled, basic, cx);
-            this.masks.sync(enabled, mask, size, visible, cx);
+            this.masks.sync(enabled, adjust.gradient_layers, adjust.gradient_mask, size, visible, cx);
             cx.notify();
         })
         .detach();
@@ -185,8 +194,11 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+        let mut masks = masks::Masks::new(&look, cx);
+        let adjust = viewport.read(cx).adjustments();
+        masks.sync(false, adjust.gradient_layers, adjust.gradient_mask, None, false, cx);
         let workspace = Self {
-            masks: masks::Masks::new(&look, cx),
+            masks,
             basic: basic::Basic::new(&look, cx),
             levels: LevelsEditor::new(&look, &viewport, cx),
             zones,

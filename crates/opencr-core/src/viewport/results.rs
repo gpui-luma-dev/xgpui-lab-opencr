@@ -5,7 +5,7 @@ use crate::{
         clients::Worker,
         operations::{Completion, Failure, Job, ResultData, Work},
     },
-    engine::{capture, gradient::Ramp, histogram::Histogram},
+    engine::{capture, histogram::Histogram},
 };
 
 type Readback = Box<dyn FnOnce() -> anyhow::Result<ResultData> + Send>;
@@ -53,6 +53,7 @@ impl Viewport {
         } else {
             adjust.saturation = -1.;
             adjust.gradient_mask = document.mask;
+            adjust.gradient_layers = document.layers;
             document.levels
         };
         let histogram = move |counts: Histogram| {
@@ -72,7 +73,7 @@ impl Viewport {
                         image.as_bytes(0).expect("decoded JPEG"),
                         !state.show_original,
                         size[0] as usize,
-                        Ramp::new(adjust.gradient_mask, size),
+                        adjust.gradient_layers.ramps(adjust.gradient_mask, size),
                     );
                     Ok(histogram(counts))
                 } else {

@@ -196,16 +196,20 @@ impl Viewport {
         self.displayed_document().basic(self.editor_snapshot().target)
     }
 
-    fn project_edit(&mut self, before: Document, origin: EditOrigin, cx: &mut Context<Self>) {
+    pub(super) fn project_edit(&mut self, before: Document, origin: EditOrigin, cx: &mut Context<Self>) {
         let after = self.displayed_document();
-        if before.mask != after.mask {
+        if before.mask != after.mask || before.layers != after.layers {
             if after.mask.is_none() {
                 self.gradient = Default::default();
                 if origin == EditOrigin::Desktop {
                     self.update_view(|v| v.gradient_overlay = false);
                 }
             }
-            self.project_adjustments(Adjustments { gradient_mask: after.mask, ..self.adjust }, origin, cx);
+            self.project_adjustments(
+                Adjustments { gradient_mask: after.mask, gradient_layers: after.layers, ..self.adjust },
+                origin,
+                cx,
+            );
         }
         if before.levels != after.levels {
             self.levels_changed(origin, cx);
@@ -281,7 +285,9 @@ impl Viewport {
             self.project_edit(d.document, EditOrigin::Desktop, cx);
             self.renew_outputs(cx);
         } else {
-            self.adjust.gradient_mask = self.editor_snapshot().committed.mask;
+            let doc = self.editor_snapshot().committed;
+            self.adjust.gradient_mask = doc.mask;
+            self.adjust.gradient_layers = doc.layers;
             cx.notify();
         }
     }

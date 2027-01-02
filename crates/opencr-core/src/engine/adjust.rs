@@ -141,6 +141,7 @@ pub struct Adjustments {
     /// The scene illuminant the image is balanced for. Raising it warms the image.
     pub temperature: f32,
     pub tint: f32,
+    pub gradient_layers: super::gradient::GradientLayers,
     pub gradient_mask: Option<super::gradient::GradientMask>,
     /// The spatial canvas's key light: a radial local adjustment.
     pub key_light: KeyLight,
@@ -171,6 +172,7 @@ impl Default for Adjustments {
             lens_correction: true,
             temperature: 6500.0,
             tint: 0.0,
+            gradient_layers: Default::default(),
             gradient_mask: None,
             key_light: KeyLight::default(),
             targets: [None; MAX_TARGETS],

@@ -35,6 +35,45 @@ enum Drag {
 }
 
 impl Viewport {
+    pub fn with_initial_masks(mut self, masks: [Option<GradientMask>; crate::engine::gradient::MASK_SLOTS]) -> Self {
+        self.initial_masks = masks;
+        self.seed_masks();
+        self
+    }
+
+    pub(super) fn seed_masks(&mut self) {
+        self.editor.transition(|s| s.seed_masks(self.initial_masks));
+        let doc = self.editor_snapshot().committed;
+        self.adjust.gradient_mask = doc.mask;
+        self.adjust.gradient_layers = doc.layers;
+    }
+
+    pub fn select_gradient(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.has_image() {
+            return;
+        }
+        let before = self.editor_snapshot().committed;
+        if self.desktop_transition(cx, |s| s.select_mask(DESKTOP, index)).is_err() {
+            return;
+        }
+        self.gradient = Default::default();
+        self.project_edit(before, editing::EditOrigin::External, cx);
+        self.edit_gradient(true, cx);
+        self.set_gradient_overlay(true, cx);
+    }
+
+    pub fn add_gradient(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        if !self.has_image() {
+            return;
+        }
+        let before = self.editor_snapshot().committed;
+        if self.desktop_transition(cx, |s| s.add_mask(DESKTOP, shape)).is_ok() {
+            self.project_edit(before, editing::EditOrigin::Desktop, cx);
+            self.edit_gradient(true, cx);
+            self.set_gradient_overlay(true, cx);
+        }
+    }
+
     pub fn editing_gradient(&self) -> bool {
         self.gradient_active() && !self.view_state().show_original
     }
