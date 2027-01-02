@@ -2,6 +2,8 @@
 
 **Status — Partially implemented.** BW Lab, Rust scripts and in-process remote clients share the editor session for basic adjustments. See [the working client API](#running-the-rust-clients) for a runnable example. The Python and JSON examples below illustrate possible bindings.
 
+For the proposed BW Lab workflow, see [Base, adjustment layers and change tracking](bwlab-layers.md). It maps layer selection, mask editing and Source processing onto this session.
+
 **Decision.** Give each open image document one session that serializes changes to its state. Desktop controls, tools, scripts and remote clients use the same commands and queries. Each transition finishes quickly and describes any work to run afterward. Workers return results to the session for a decision.
 
 A remote client requests an automatic crop. While the editor calculates it, a desktop user adjusts the crop manually and presses Undo. The image looks just as it did before. **May the editor still apply the automatic crop?** No. Undo restored the content and advanced the revision. The remote operation must report a conflict.

@@ -139,9 +139,10 @@ fn disconnect_while_panning_discards_the_mask_preview_and_late_space_release() {
     use opencr_core::editor::ContextId;
     let (app, window) = start();
     let mut cx = gradient_workspace(&app, window);
-    click(&mut cx, "mask-add");
+    click(&mut cx, "mask-add-radial");
+    click(&mut cx, "mask-details");
     let viewport = window.update(&mut cx, |this, _, _| this.viewport.clone()).unwrap();
-    let start = cx.debug_bounds("mask-exposure").unwrap().center() + gpui::point(px(22.), px(0.));
+    let start = cx.debug_bounds("mask-feather").unwrap().center() + gpui::point(px(22.), px(0.));
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     space(&mut cx, true);
     viewport.update(&mut cx, |v, cx| {

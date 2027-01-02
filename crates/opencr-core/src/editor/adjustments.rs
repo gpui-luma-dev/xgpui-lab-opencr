@@ -124,7 +124,7 @@ impl MaskEdit {
             Self::Rotation(angle) => radial(existing(doc)?)?.angle = angle,
             Self::Feather(value) => radial(existing(doc)?)?.feather = value,
             Self::Remove => {
-                doc.mask.take().ok_or(Rejection::MissingGradient)?;
+                doc.remove_mask()?;
             }
         }
         Ok(())

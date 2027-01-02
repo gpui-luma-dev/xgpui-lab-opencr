@@ -66,7 +66,7 @@ pub(crate) fn luma_bin(r: usize, g: usize, b: usize) -> usize {
 impl Histogram {
     /// One sample per equal portion of the raster, or every pixel for small photos.
     /// Jitter within each portion so repeating textures do not alias with a fixed stride.
-    pub(crate) fn sample_bgra(bytes: &[u8], grayscale: bool, width: usize, ramp: super::gradient::Ramp) -> Self {
+    pub(crate) fn sample_bgra(bytes: &[u8], grayscale: bool, width: usize, ramps: super::gradient::Ramps) -> Self {
         let pixels = bytes.len() / 4;
         let samples = pixels.min(SAMPLE_LIMIT);
         let mut channels = [[0; BINS]; CHANNELS];
@@ -83,8 +83,7 @@ impl Histogram {
             let r = bytes[index + 2] as usize;
             if grayscale {
                 let pixel = index / 4;
-                let weight = ramp.weight((pixel % width) as f32 + 0.5, (pixel / width) as f32 + 0.5);
-                let gray = ramp.adjust_gray(jpeg_gray(r, g, b), weight);
+                let gray = ramps.adjust(jpeg_gray(r, g, b), (pixel % width) as f32 + 0.5, (pixel / width) as f32 + 0.5);
                 for bins in &mut channels {
                     bins[gray] += 1;
                 }

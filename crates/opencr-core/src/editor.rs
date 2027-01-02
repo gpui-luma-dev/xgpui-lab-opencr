@@ -99,9 +99,27 @@ pub struct Command {
 pub struct Document {
     pub levels: Levels,
     pub mask: Option<GradientMask>,
+    pub layers: crate::engine::gradient::GradientLayers,
 }
 
 impl Document {
+    pub(crate) fn remove_mask(&mut self) -> Result<(), Rejection> {
+        self.mask.take().ok_or(Rejection::MissingGradient)?;
+        if let Some(i) = self.layers.parked.iter().position(Option::is_some) {
+            self.layers.selected = i;
+            self.mask = self.layers.parked[i].take();
+        } else {
+            self.layers = Default::default();
+        }
+        Ok(())
+    }
+
+    fn focus_mask(&mut self, i: usize) {
+        self.layers.parked[self.layers.selected] = self.mask.take();
+        self.mask = self.layers.parked[i].take();
+        self.layers.selected = i;
+    }
+
     pub fn basic(self, target: Target) -> BasicAdjustments {
         match target {
             Target::Photo => self.levels.basic(),
@@ -427,7 +445,7 @@ impl Session {
             author,
             label,
             levels_changed: self.document.levels != after.levels,
-            mask_changed: self.document.mask != after.mask,
+            mask_changed: self.document.mask != after.mask || self.document.layers != after.layers,
         };
         self.history.truncate(self.cursor);
         self.history.push_back(Change { entry, before: (self.node, self.document), after });
@@ -517,6 +535,52 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn seed_masks(&mut self, masks: [Option<GradientMask>; crate::engine::gradient::MASK_SLOTS]) {
+        assert_eq!(self.revision, 0);
+        self.document.mask = None;
+        self.document.layers = Default::default();
+        let masks = masks.map(|entry| entry.filter(|mask| adjustments::validate_mask(*mask).is_ok()));
+        self.document.layers.parked = masks;
+        if let Some(i) = masks.iter().position(Option::is_some) {
+            self.document.layers.selected = i;
+            self.document.mask = self.document.layers.parked[i].take();
+        }
+    }
+
+    pub(crate) fn select_mask(&mut self, owner: ContextId, index: usize) -> Result<(), Rejection> {
+        self.can_change_context(owner)?;
+        if self.draft.is_some() {
+            return Err(Rejection::EditInProgress);
+        }
+        let mut doc = self.document;
+        if doc.layers.ordered(doc.mask).get(index).is_none_or(Option::is_none) {
+            return Err(Rejection::MissingGradient);
+        }
+        if doc.layers.selected != index {
+            doc.focus_mask(index);
+            // Invalidate stale commands without making selection an undo step or dirtying the file.
+            self.install(self.node, doc);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_mask(
+        &mut self,
+        owner: ContextId,
+        shape: crate::engine::gradient::Shape,
+    ) -> Result<(), Rejection> {
+        self.lifecycle.ensure_ready()?;
+        if self.draft.is_some() {
+            return Err(Rejection::EditInProgress);
+        }
+        let mut doc = self.document;
+        let i = doc.layers.ordered(doc.mask).iter().position(Option::is_none).ok_or(Rejection::GradientExists)?;
+        doc.focus_mask(i);
+        doc.edit(Target::Photo, Edit::Mask(MaskEdit::Create(shape)))?;
+        self.record(owner, "Mask", doc);
+        Ok(())
+    }
+
     pub fn replace_mask(&mut self, owner: ContextId, mask: Option<GradientMask>) -> Result<(), Rejection> {
         self.lifecycle.ensure_ready()?;
         if self.draft.is_some() {
@@ -525,7 +589,13 @@ impl Session {
         if let Some(mask) = mask {
             adjustments::validate_mask(mask)?;
         }
-        self.record(owner, "Mask", Document { mask, ..self.document });
+        let mut doc = self.document;
+        if mask.is_none() && doc.mask.is_some() {
+            doc.remove_mask()?;
+        } else {
+            doc.mask = mask;
+        }
+        self.record(owner, "Mask", doc);
         Ok(())
     }
 

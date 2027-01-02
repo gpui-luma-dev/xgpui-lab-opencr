@@ -1,5 +1,10 @@
 // Shared by the display and histogram passes: the view uniform, the sampling of the working image
 // and the whole grade, so the histogram measures exactly the pixels the viewport shows.
+struct Gradient {
+    gradient: vec4<f32>, // first projection row and extra gain
+    radial: vec4<f32>, // second row and signed (1 + feather), zero for linear
+    local_tones: array<vec4<f32>, 64>, // masked brightness and contrast, before global Levels
+}
 struct View {
     viewport: vec2<f32>,   // target size in pixels
     image: vec2<f32>,      // working image size in pixels
@@ -53,9 +58,8 @@ struct View {
     // w: 1 to dim what lies outside the shown mask (the X-ray), not only outline it.
     target_info: vec4<f32>,
     display_to_lms: mat3x3<f32>, // linear Display P3 to Oklab's LMS
-    gradient: vec4<f32>, // first projection row and extra gain
-    radial: vec4<f32>, // second row and signed (1 + feather), zero for linear
-    local_tones: array<vec4<f32>, 64>, // masked brightness and contrast, before global Levels
+    gradients: array<Gradient, 3>,
+    selected_gradient: vec4<u32>,
     levels: array<vec4<f32>, 64>, // 256 encoded tones, all zero when bypassed
 }
 
@@ -497,11 +501,11 @@ fn image_position(q: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(dot(view.frame_matrix.xy, q), dot(view.frame_matrix.zw, q)) + view.frame_offset.xy;
 }
 
-fn gradient_weight(p: vec2<f32>) -> f32 {
-    let u = dot(view.gradient.xyz, vec3<f32>(p, 1.0));
-    let edge = view.radial.w;
+fn layer_weight(i: u32, p: vec2<f32>) -> f32 {
+    let u = dot(view.gradients[i].gradient.xyz, vec3<f32>(p, 1.0));
+    let edge = view.gradients[i].radial.w;
     if (edge == 0.0) { return clamp(u, 0.0, 1.0); }
-    let v = dot(view.radial.xyz, vec3<f32>(p, 1.0));
+    let v = dot(view.gradients[i].radial.xyz, vec3<f32>(p, 1.0));
     let feather = max(abs(edge) - 1.0, 1e-6);
     let weight = smoothstep(0.0, feather, 1.0 - length(vec2<f32>(u, v)));
     return select(weight, 1.0 - weight, edge < 0.0);
@@ -516,7 +520,11 @@ fn scene_at(p: vec2<f32>, footprint: f32) -> vec3<f32> {
     if (view.presence.x != 0.0 || view.presence.y != 0.0) {
         scene *= detail_gain(warp_source(p, 1u), footprint);
     }
-    return scene * (1.0 + gradient_weight(p) * view.gradient.w);
+    for (var i = 0u; i < 3u; i++) {
+        let gain = view.gradients[i].gradient.w;
+        if (gain != 0.0) { scene *= 1.0 + layer_weight(i, p) * gain; }
+    }
+    return scene;
 }
 
 // The vignette, on the displayed color at result position `q`: toward the cropped frame's edges, an
@@ -536,15 +544,22 @@ fn vignette(color: vec3<f32>, q: vec2<f32>) -> vec3<f32> {
 
 // The displayed color at working-image position `p`, for a pixel covering `footprint` image pixels.
 fn shade(p: vec2<f32>, q: vec2<f32>, footprint: f32) -> vec3<f32> {
-    let color = vignette(finish(scene_at(p, footprint), p, footprint), q);
-    if (view.local_tones[63].w == 0.0) { return color; }
-    let weight = gradient_weight(p);
+    var color = vignette(finish(scene_at(p, footprint), p, footprint), q);
+    for (var i = 0u; i < 3u; i++) {
+        color = local_adjustment(i, p, color);
+    }
+    return color;
+}
+
+fn local_adjustment(i: u32, p: vec2<f32>, color: vec3<f32>) -> vec3<f32> {
+    if (view.gradients[i].local_tones[63].w == 0.0) { return color; }
+    let weight = layer_weight(i, p);
     if (weight == 0.0) { return color; }
     let tone = srgb_encode(dot(color, view.display_luma.xyz));
     let index = tone * 255.0;
     let lo = u32(index);
     let hi = min(lo + 1u, 255u);
-    let adjusted = mix(view.local_tones[lo / 4u][lo % 4u], view.local_tones[hi / 4u][hi % 4u], fract(index));
+    let adjusted = mix(view.gradients[i].local_tones[lo / 4u][lo % 4u], view.gradients[i].local_tones[hi / 4u][hi % 4u], fract(index));
     return vec3<f32>(srgb_decode(mix(tone, adjusted, weight)));
 }
 

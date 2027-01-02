@@ -19,7 +19,7 @@ xgpui-luma-look-radix = { path = "../xgpui-luma/crates/look-radix" }
 xgpui-luma-plot = { path = "../xgpui-luma/crates/plot" }
 anyhow = "1"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
-gpui = { package = "xgpui", version = "10.0.0" }
+gpui = { package = "xgpui", version = "10.1.0" }
 gpui_platform = { package = "xgpui-platform", version = "9.0.0", features = ["font-kit"] }
 image = { version = "0.25", features = ["png"] }
 log = "0.4"

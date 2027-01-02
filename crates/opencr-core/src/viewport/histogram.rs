@@ -144,7 +144,8 @@ impl Viewport {
             let image = jpeg.image.clone();
             let grayscale = self.jpeg_grayscale();
             let width = jpeg.size[0] as usize;
-            let ramp = crate::engine::gradient::Ramp::new(self.shown_adjustments().gradient_mask, jpeg.size);
+            let adjust = self.shown_adjustments();
+            let ramp = adjust.gradient_layers.ramps(adjust.gradient_mask, jpeg.size);
             cx.background_executor().spawn(async move {
                 Ok(Histogram::sample_bgra(
                     image.as_bytes(0).expect("decoded JPEG has one frame"),

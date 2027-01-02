@@ -30,6 +30,7 @@ pub(super) struct Preview {
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
     mask: Option<crate::engine::gradient::GradientMask>,
+    layers: crate::engine::gradient::GradientLayers,
     preview: bool,
     levels: Levels,
     grayscale: bool,
@@ -139,7 +140,9 @@ impl Viewport {
     ) {
         let view = self.view_state();
         let preview = self.gradient_overlay_visible();
-        let mask = self.shown_adjustments().gradient_mask.filter(|m| preview || m.has_edits());
+        let adjust = self.shown_adjustments();
+        let layers = adjust.gradient_layers;
+        let mask = adjust.gradient_mask.filter(|m| preview || m.has_edits() || layers.has_edits());
         let request = self
             .jpeg
             .as_ref()
@@ -149,6 +152,7 @@ impl Viewport {
             })
             .map(|jpeg| Request {
                 mask,
+                layers,
                 preview,
                 levels,
                 grayscale: self.jpeg_grayscale(),
@@ -197,6 +201,7 @@ impl Viewport {
             .as_ref()
             .filter(|frame| {
                 frame.request.mask == request.mask
+                    && frame.request.layers == request.layers
                     && frame.request.levels == request.levels
                     && frame.request.clipping == request.clipping
             })
@@ -286,7 +291,8 @@ pub(super) fn client_preview(
         });
     }
     Request {
-        mask: document.mask.filter(|m| m.has_edits()),
+        mask: document.mask.filter(|m| m.has_edits() || document.layers.has_edits()),
+        layers: document.layers,
         preview: false,
         levels: document.levels,
         grayscale: true,

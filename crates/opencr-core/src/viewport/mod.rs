@@ -30,6 +30,7 @@ mod lifecycle;
 mod results;
 mod editing;
 mod gradient;
+pub use gradient::gradient_thumbnail;
 mod compare;
 mod histogram;
 mod jpeg;
@@ -100,6 +101,7 @@ pub struct Viewport {
     /// A drop-down of the sidebar is open, so the keyboard belongs to it.
     menu_open: bool,
     gradient: gradient::Editor,
+    initial_masks: [Option<crate::engine::gradient::GradientMask>; crate::engine::gradient::MASK_SLOTS],
     adjust: Adjustments,
     /// Adjustments drawn in place of `adjust` without taking them: a look under the pointer.
     preview: Option<Adjustments>,
@@ -145,6 +147,7 @@ impl Viewport {
             crop_drag: None,
             menu_open: false,
             gradient: Default::default(),
+            initial_masks: Default::default(),
             adjust: Adjustments::default(),
             preview: None,
             picking: false,
@@ -204,16 +207,18 @@ impl Viewport {
     /// Take new adjustments. A white balance no light has is pulled to the nearest real one, so every
     /// editor (Develop's sliders, the Darkroom's field) snaps back instead of failing the frame.
     /// Any preview ends: what is taken is what is drawn.
-    pub fn set_adjustments(&mut self, adjust: Adjustments, cx: &mut Context<Self>) {
+    pub fn set_adjustments(&mut self, mut adjust: Adjustments, cx: &mut Context<Self>) {
         if adjust.gradient_mask != self.adjust.gradient_mask {
             if self.desktop_transition(cx, |s| s.replace_mask(editing::DESKTOP, adjust.gradient_mask)).is_err() {
                 return;
             }
+            adjust.gradient_mask = self.editor_snapshot().committed.mask;
             if adjust.gradient_mask.is_none() {
                 self.gradient = Default::default();
                 self.update_view(|v| v.gradient_overlay = false);
             }
         }
+        adjust.gradient_layers = self.editor_snapshot().committed.layers;
         self.project_adjustments(adjust, EditOrigin::Desktop, cx);
     }
 
@@ -576,6 +581,7 @@ impl Viewport {
         });
         self.source = size;
         self.adjust = self.file_adjustments();
+        self.seed_masks();
         if self.monochrome {
             self.adjust.saturation = -1.0;
         }

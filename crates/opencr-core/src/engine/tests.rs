@@ -482,4 +482,19 @@ fn masked_brightness_fades_to_unchanged_raw_pixels() {
     let flipped = draw(&develop, &view);
     assert_eq!(flipped[top], before[top]);
     assert!(flipped[bottom][0] > before[bottom][0]);
+
+    // Both masks contribute even with the neutral third mask selected.
+    view.adjust.gradient_layers.selected = 2;
+    view.adjust.gradient_layers.parked[1] = Some(mask);
+    mask.invert();
+    view.adjust.gradient_layers.parked[0] = Some(mask);
+    view.adjust.gradient_mask = Some(Default::default());
+    let combined = draw(&develop, &view);
+    assert_eq!(combined[top], edited[top]);
+    assert_eq!(combined[bottom], flipped[bottom]);
+    view.adjust.gradient_layers.selected = 0;
+    view.adjust.gradient_layers.parked[0] = None;
+    view.adjust.gradient_layers.parked[2] = Some(Default::default());
+    view.adjust.gradient_mask = Some(mask);
+    assert_eq!(draw(&develop, &view), combined);
 }

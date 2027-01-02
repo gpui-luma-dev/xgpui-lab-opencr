@@ -193,7 +193,9 @@ impl Operations {
         // Histogram counts precede Levels. The adapter remaps them at display time.
         self.resolve(Outcome::Superseded, |op| {
             owner.is_none_or(|owner| owner == op.owner)
-                && (op.exact || op.work == Work::Preview || (op.work == Work::Histogram && old.mask != new.mask))
+                && (op.exact
+                    || op.work == Work::Preview
+                    || (op.work == Work::Histogram && (old.mask != new.mask || old.layers != new.layers)))
         });
     }
 

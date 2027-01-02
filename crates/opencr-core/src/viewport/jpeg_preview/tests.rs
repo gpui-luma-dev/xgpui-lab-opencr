@@ -6,6 +6,7 @@ fn levels_preserves_one_pixel_detail_on_a_retina_viewport() {
     let mut levels = Levels::default();
     levels.move_to(crate::engine::levels::Handle::Shadows, 0.32);
     let request = Request {
+        layers: Default::default(),
         mask: None,
         preview: false,
         levels,
@@ -81,6 +82,7 @@ fn jpeg_stripes_follow_selected_tones_and_camera_without_marking_the_surround() 
     zones.toggle(4);
     zones.toggle(6);
     let mut request = Request {
+        layers: Default::default(),
         mask: None,
         preview: false,
         levels: Levels::default(),
@@ -117,6 +119,7 @@ fn preview_reprojection_and_tone_reuse_have_distinct_requirements() {
     let mut levels = Levels::default();
     levels.move_to(crate::engine::levels::Handle::Black, 0.1);
     let original = Request {
+        layers: Default::default(),
         mask: None,
         preview: false,
         levels,
@@ -148,6 +151,7 @@ fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
     use crate::engine::levels::Handle;
     let photo: Vec<u8> = [0, 1, 128, 254, 255].into_iter().flat_map(|v| [v, v, v, 255]).collect();
     let mut request = Request {
+        layers: Default::default(),
         mask: None,
         preview: false,
         levels: Levels::default(),
@@ -187,12 +191,10 @@ fn clipping_marks_only_display_endpoints_and_overrides_stripes() {
 
 #[test]
 fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
-    use crate::engine::{
-        gradient::{GradientMask, Ramp},
-        histogram::Histogram,
-    };
+    use crate::engine::{gradient::GradientMask, histogram::Histogram};
     let photo = RgbaImage::from_pixel(1, 4, Rgba([100, 100, 100, 255]));
     let mut request = Request {
+        layers: Default::default(),
         mask: Some(GradientMask { exposure: 1., ..Default::default() }),
         preview: false,
         levels: Levels::default(),
@@ -208,7 +210,7 @@ fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
     let values: Vec<_> = edited.pixels().map(|p| p[0]).collect();
     assert_eq!(values[3], 100);
     assert!(values.windows(2).all(|p| p[0] > p[1]));
-    let counts = Histogram::sample_bgra(&photo, true, 1, Ramp::new(request.mask, [1, 4]));
+    let counts = Histogram::sample_bgra(&photo, true, 1, request.layers.ramps(request.mask, [1, 4]));
     for v in values {
         assert_eq!(counts.channels[3][v as usize], 1);
     }
@@ -217,6 +219,19 @@ fn linear_mask_matches_jpeg_histogram_and_reuses_samples() {
     let top = preview.get_pixel(0, 0);
     assert!(top[2] > top[1]);
     assert_eq!(preview.get_pixel(0, 3), edited.get_pixel(0, 3));
+    request.preview = false;
+    let mut bottom = request.mask.unwrap();
+    bottom.invert();
+    request.layers.parked[1] = Some(bottom);
+    let combined = request.render(&photo, [1, 4], &mut cache, &Mips::default());
+    assert_eq!(combined.get_pixel(0, 0), edited.get_pixel(0, 0));
+    assert_eq!(combined.get_pixel(0, 3), edited.get_pixel(0, 0));
+    request.layers.parked[0] = request.mask.take();
+    request.layers.selected = 2;
+    request.mask = Some(Default::default());
+    assert_eq!(combined, request.render(&photo, [1, 4], &mut cache, &Mips::default()));
+    let counts = Histogram::sample_bgra(&photo, true, 1, request.layers.ramps(request.mask, [1, 4]));
+    assert_eq!(counts.channels[3][100], 0);
 }
 
 #[test]
@@ -224,6 +239,7 @@ fn radial_mask_tracks_jpeg_pixels_across_zoom_and_inversion() {
     use crate::engine::gradient::{GradientMask, Shape, Ellipse};
     let photo = RgbaImage::from_pixel(9, 9, Rgba([100, 100, 100, 255]));
     let mut request = Request {
+        layers: Default::default(),
         mask: Some(GradientMask {
             shape: Shape::Radial(Ellipse::default()),
             inverted: false,

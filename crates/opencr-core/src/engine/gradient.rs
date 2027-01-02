@@ -53,6 +53,56 @@ impl Default for GradientMask {
     }
 }
 
+/// Fixed GPU slots in compositing order. The selected slot lives in the
+/// existing gradient_mask field so tools always edit a single value.
+pub const MASK_SLOTS: usize = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GradientLayers {
+    pub(crate) selected: usize,
+    pub(crate) parked: [Option<GradientMask>; MASK_SLOTS],
+}
+
+impl GradientLayers {
+    pub fn selected(self) -> usize {
+        self.selected
+    }
+
+    pub fn ordered(self, active: Option<GradientMask>) -> [Option<GradientMask>; MASK_SLOTS] {
+        let mut masks = self.parked;
+        masks[self.selected] = active;
+        masks
+    }
+
+    pub(crate) fn has_edits(self) -> bool {
+        self.parked.iter().flatten().any(|m| m.has_edits())
+    }
+
+    pub(crate) fn ramps(self, active: Option<GradientMask>, size: [u32; 2]) -> Ramps {
+        let mut ramps = Ramps::default();
+        for mask in self.ordered(active).into_iter().flatten().filter(|m| m.has_edits()) {
+            ramps.items[ramps.len] = Ramp::new(Some(mask), size);
+            ramps.len += 1;
+        }
+        ramps
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Ramps {
+    items: [Ramp; MASK_SLOTS],
+    len: usize,
+}
+
+impl Ramps {
+    pub fn adjust(&self, mut gray: usize, x: f32, y: f32) -> usize {
+        for ramp in &self.items[..self.len] {
+            gray = ramp.adjust_gray(gray, ramp.weight(x, y));
+        }
+        gray
+    }
+}
+
 impl GradientMask {
     pub(crate) fn has_edits(self) -> bool {
         self.exposure != 0. || self.basic != BasicAdjustments::default()
